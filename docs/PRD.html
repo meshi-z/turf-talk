@@ -1541,7 +1541,7 @@
               <span class="sub-card-title">③ 連携解除・ログアウト分離 &amp; 論理削除退会</span>
               <span class="badge badge-navy">UNLINK / SIGN OUT / SOFT DELETE</span>
             </div>
-            <p><code>unlink</code> によるデータ維持での連携先変更と、<code>signOut</code>（ログアウト・別アカウント切替）時のローカル＆メモリ進捗即時初期化によるデータ分離に対応。退会時は物理削除せず <code>isDeleted: true</code> の論理削除とし、誤操作時の管理者復元と統計保全を両立。</p>
+            <p><code>unlink</code> によるデータ維持での連携先変更と、<code>signOut</code>（ログアウト・別アカウント切替）時のローカル＆メモリ進捗即時初期化によるデータ分離に対応。退会時は Firestore・Auth ともに物理削除せず <code>isDeleted: true</code> の論理削除＋サインアウト（失敗時ロールバック・未復元時の再ログイン上書き防止付き）とし、誤操作時の管理者復元と統計保全を両立。</p>
           </div>
         </div>
 

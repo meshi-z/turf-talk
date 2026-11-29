@@ -6,7 +6,10 @@ import { isFirebaseConfigured } from '../src/lib/firebase.ts';
 import { USER_PROGRESS_STORAGE_KEY } from '../src/lib/firestoreSync.ts';
 import {
   LOCAL_GUEST_UID_KEY,
+  DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE,
   clearLocalSessionStorage,
+  executeAccountDeletion,
+  guardAgainstDeletedAccountLogin,
   isUnlinkedOrAnonymousUser,
   mapFirebaseUser,
   createGoogleAuthProvider,
@@ -335,5 +338,118 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
       1,
       'signInAnonymously should only be invoked once inside onAuthStateChanged(null)'
     );
+  });
+
+  test('executeAccountDeletion marks Firestore soft-deleted, signs out without deleteUser, and clears storage in order (#160)', async () => {
+    const steps: string[] = [];
+    const outcome = await executeAccountDeletion('uid_owner_160', {
+      markDeleted: async (uid) => {
+        steps.push(`markDeleted:${uid}`);
+        return true;
+      },
+      restoreDeleted: async (uid) => {
+        steps.push(`restoreDeleted:${uid}`);
+        return true;
+      },
+      signOutUser: async () => {
+        steps.push('signOut');
+      },
+      clearStorage: () => {
+        steps.push('clearStorage');
+      },
+    });
+
+    assert.deepStrictEqual(outcome, { ok: true, errorMessage: null });
+    assert.deepStrictEqual(steps, ['markDeleted:uid_owner_160', 'signOut', 'clearStorage']);
+
+    const source = fs.readFileSync(new URL('../src/hooks/useAuth.ts', import.meta.url), 'utf-8');
+    assert.strictEqual(
+      source.includes('deleteUser('),
+      false,
+      'useAuth.ts must not physically delete the Firebase Auth UID so admin restore remains functional'
+    );
+  });
+
+  test('executeAccountDeletion aborts without sign-out or local wipe when Firestore soft-delete fails (#160)', async () => {
+    const steps: string[] = [];
+    const outcome = await executeAccountDeletion('uid_owner_160', {
+      markDeleted: async () => {
+        steps.push('markDeleted:false');
+        return false;
+      },
+      restoreDeleted: async () => {
+        steps.push('restoreDeleted');
+        return true;
+      },
+      signOutUser: async () => {
+        steps.push('signOut');
+      },
+      clearStorage: () => {
+        steps.push('clearStorage');
+      },
+    });
+
+    assert.strictEqual(outcome.ok, false);
+    assert.ok(outcome.errorMessage?.includes('退会処理に失敗しました'));
+    assert.deepStrictEqual(steps, ['markDeleted:false']);
+  });
+
+  test('executeAccountDeletion rolls back Firestore soft-delete on auth/requires-recent-login or sign-out failure (#160)', async () => {
+    const steps: string[] = [];
+    const outcome = await executeAccountDeletion('uid_owner_160', {
+      markDeleted: async (uid) => {
+        steps.push(`markDeleted:${uid}`);
+        return true;
+      },
+      restoreDeleted: async (uid) => {
+        steps.push(`restoreDeleted:${uid}`);
+        return true;
+      },
+      signOutUser: async () => {
+        steps.push('signOut:throw');
+        throw { code: 'auth/requires-recent-login', message: 'Requires recent login' };
+      },
+      clearStorage: () => {
+        steps.push('clearStorage');
+      },
+    });
+
+    assert.strictEqual(outcome.ok, false);
+    assert.strictEqual(
+      outcome.errorMessage,
+      'セキュリティ保護のため、一度ログインし直してから再度退会手続きを行ってください。'
+    );
+    assert.deepStrictEqual(steps, [
+      'markDeleted:uid_owner_160',
+      'signOut:throw',
+      'restoreDeleted:uid_owner_160',
+    ]);
+  });
+
+  test('guardAgainstDeletedAccountLogin blocks login while isDeleted is true and allows login once restored by admin (#160)', async () => {
+    const blockedSteps: string[] = [];
+    const blockedMessage = await guardAgainstDeletedAccountLogin('uid_restorable_160', {
+      fetchProgress: async () => ({ isDeleted: true }),
+      clearStorage: () => blockedSteps.push('clearStorage'),
+      signOutUser: async () => {
+        blockedSteps.push('signOut');
+      },
+    });
+
+    assert.strictEqual(blockedMessage, DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE);
+    assert.deepStrictEqual(blockedSteps, ['clearStorage', 'signOut']);
+
+    // 管理者が isDeleted: false に復元した後は、同一UIDへの再ログインがそのまま許可されること
+    const restoredSteps: string[] = [];
+    const restoredMessage = await guardAgainstDeletedAccountLogin('uid_restorable_160', {
+      fetchProgress: async () => ({ isDeleted: false }),
+      clearStorage: () => restoredSteps.push('clearStorage'),
+      signOutUser: async () => {
+        restoredSteps.push('signOut');
+      },
+    });
+
+    assert.strictEqual(restoredMessage, null);
+    assert.deepStrictEqual(restoredSteps, []);
   });
 });

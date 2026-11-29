@@ -23,6 +23,7 @@ export interface CloudSaveGuardParams {
   syncedUserId: string | null;
   currentSerialized: string;
   lastSyncedSerialized: string | null;
+  isAccountDeleted?: boolean;
 }
 
 export const USER_PROGRESS_STORAGE_KEY = 'turftalk_user_progress_v1';
@@ -191,8 +192,10 @@ export function shouldSkipCloudSave({
   syncedUserId,
   currentSerialized,
   lastSyncedSerialized,
+  isAccountDeleted,
 }: CloudSaveGuardParams): boolean {
   if (!userId) return true;
+  if (isAccountDeleted) return true;
   if (syncedUserId !== userId) return true;
   if (lastSyncedSerialized !== null && currentSerialized === lastSyncedSerialized) return true;
   return false;
@@ -414,9 +417,16 @@ export async function markAccountDeletedInFirestore(uid: string): Promise<boolea
 
   try {
     const userDocRef = doc(db, 'users', uid);
+    const snap = await getDoc(userDocRef);
+    const hasSummaryFields = snap.exists() && typeof snap.data()?.carrotCount === 'number';
+    const fallbackSummary = hasSummaryFields
+      ? {}
+      : { uid, ...calculateUserSummary(createInitialUserProgress()) };
+
     await setDoc(
       userDocRef,
       {
+        ...fallbackSummary,
         isDeleted: true,
         deletedAt: new Date().toISOString(),
         updatedAt: serverTimestamp(),

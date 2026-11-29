@@ -112,10 +112,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-left space-y-3">
             <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <span>本当に退会（データ全削除）しますか？</span>
+              <span>本当に退会手続きを行いますか？</span>
             </div>
             <p className="text-xs text-rose-800 leading-relaxed">
-              連携中のアカウント情報、現在の愛馬、獲得賞金、殿堂入り履歴を含む<strong>すべてのデータが恒久的に消去され、二度と復元できなくなります</strong>。
+              この端末の学習データを消去し、クラウド連携中のアカウント（現在の愛馬・習得フレーズ・殿堂入り履歴）を<strong>利用停止（退会扱い）</strong>にします。誤操作で退会した場合は、お問い合わせ窓口へのご連絡により復旧できる場合があります。
             </p>
             <div className="flex items-center gap-2 pt-2">
               <button
@@ -132,7 +132,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 disabled={isLoading}
                 className="flex-1 py-2 px-3 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-semibold rounded transition-colors cursor-pointer"
               >
-                退会して全消去
+                退会する
               </button>
             </div>
           </div>
@@ -273,7 +273,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <span>ログアウト（別アカウントでログイン）</span>
                   </button>
 
-                  {/* 退会・データ削除ボタン */}
+                  {/* 退会手続きボタン */}
                   <button
                     type="button"
                     onClick={handleStartDelete}
@@ -281,7 +281,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-full flex items-center justify-center gap-2 py-2 px-4 text-stone-400 hover:text-rose-600 hover:bg-rose-50 text-[11px] rounded transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>アカウント削除・退会</span>
+                    <span>アカウント利用停止・退会</span>
                   </button>
                 </>
               )}

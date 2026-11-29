@@ -3,7 +3,6 @@ import {
   signInAnonymously,
   onAuthStateChanged,
   signOut,
-  deleteUser,
   linkWithPopup,
   unlink,
   signInWithPopup,
@@ -16,7 +15,9 @@ import {
 } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from '../lib/firebase.ts';
 import {
+  fetchUserProgressFromFirestore,
   markAccountDeletedInFirestore,
+  restoreAccountInFirestore,
   updateUserAuthMetaInFirestore,
   USER_PROGRESS_STORAGE_KEY,
 } from '../lib/firestoreSync.ts';
@@ -47,6 +48,9 @@ export interface FirebaseUserLike {
 }
 
 export const LOCAL_GUEST_UID_KEY = 'turftalk_local_guest_uid_v1';
+
+export const DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE =
+  'このアカウントは退会手続き済みです。誤操作によるデータ復旧をご希望の場合は、お問い合わせ窓口までご連絡ください。';
 
 /**
  * ログアウト・退会時にローカルストレージの進捗キャッシュおよびゲストUIDを削除する
@@ -196,6 +200,103 @@ export async function refreshUnlinkedUserState(user: {
   }
 }
 
+export interface AccountDeletionDeps {
+  markDeleted?: (uid: string) => Promise<boolean>;
+  restoreDeleted?: (uid: string) => Promise<boolean>;
+  signOutUser?: () => Promise<void>;
+  clearStorage?: () => void;
+}
+
+/**
+ * 退会処理（Firestore 論理削除 -> サインアウト -> ローカル消去）を順序保証・ロールバック付きで実行する。
+ * deleteUser を行わないため、管理者による isDeleted: false 復元後に同一アカウントで元のUIDへ再ログインできる。
+ */
+export async function executeAccountDeletion(
+  uid: string,
+  deps: AccountDeletionDeps = {}
+): Promise<{ ok: boolean; errorMessage: string | null }> {
+  const markDeleted = deps.markDeleted ?? markAccountDeletedInFirestore;
+  const restoreDeleted = deps.restoreDeleted ?? restoreAccountInFirestore;
+  const signOutUser =
+    deps.signOutUser ??
+    (async () => {
+      if (!auth) throw new Error('Firebase Auth が初期化されていません。');
+      await signOut(auth);
+    });
+  const clearStorage = deps.clearStorage ?? clearLocalSessionStorage;
+
+  let marked = false;
+  try {
+    marked = await markDeleted(uid);
+  } catch (err: unknown) {
+    const error = err as AuthError;
+    return {
+      ok: false,
+      errorMessage:
+        formatAuthErrorMessage(
+          error,
+          '退会処理に失敗しました。通信環境を確認してから再度お試しください。'
+        ) ?? '退会処理に失敗しました。',
+    };
+  }
+
+  if (!marked) {
+    return {
+      ok: false,
+      errorMessage: '退会処理に失敗しました。通信環境を確認してから再度お試しください。',
+    };
+  }
+
+  try {
+    await signOutUser();
+    clearStorage();
+    return { ok: true, errorMessage: null };
+  } catch (err: unknown) {
+    await restoreDeleted(uid).catch((rollbackErr) => {
+      console.warn('[useAuth] Failed to rollback soft-deleted account:', rollbackErr);
+      return false;
+    });
+    const error = err as AuthError;
+    const errorMessage =
+      error?.code === 'auth/requires-recent-login'
+        ? 'セキュリティ保護のため、一度ログインし直してから再度退会手続きを行ってください。'
+        : formatAuthErrorMessage(error, '退会処理に失敗しました。') ?? '退会処理に失敗しました。';
+    return { ok: false, errorMessage };
+  }
+}
+
+export interface DeletedAccountLoginGuardDeps {
+  fetchProgress?: (uid: string) => Promise<{ isDeleted: boolean }>;
+  signOutUser?: () => Promise<void>;
+  clearStorage?: () => void;
+}
+
+/**
+ * 既存UIDへのソーシャルログイン時、退会済み（isDeleted: true）であれば
+ * 退会データの初期値上書きを防ぐため即座にサインアウトし、復旧案内メッセージを返す。
+ */
+export async function guardAgainstDeletedAccountLogin(
+  uid: string,
+  deps: DeletedAccountLoginGuardDeps = {}
+): Promise<string | null> {
+  const fetchProgress = deps.fetchProgress ?? fetchUserProgressFromFirestore;
+  const signOutUser =
+    deps.signOutUser ??
+    (async () => {
+      if (auth) await signOut(auth);
+    });
+  const clearStorage = deps.clearStorage ?? clearLocalSessionStorage;
+
+  const cloudState = await fetchProgress(uid);
+  if (!cloudState.isDeleted) {
+    return null;
+  }
+
+  clearStorage();
+  await signOutUser();
+  return DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE;
+}
+
 export function useAuth() {
   const [user, setUser] = useState<AppUser | null>(null);
   const [rawFirebaseUser, setRawFirebaseUser] = useState<User | null>(null);
@@ -264,6 +365,23 @@ export function useAuth() {
     return () => unsubscribe();
   }, []);
 
+  const completeExistingUserLogin = useCallback(async (signedInUser: User): Promise<boolean> => {
+    setIsLoading(true);
+    const deletedError = await guardAgainstDeletedAccountLogin(signedInUser.uid);
+    if (deletedError) {
+      setAuthError(deletedError);
+      return false;
+    }
+    const mapped = mapFirebaseUser(signedInUser);
+    setRawFirebaseUser(signedInUser);
+    setUser(mapped);
+    await updateUserAuthMetaInFirestore(signedInUser.uid, {
+      isAnonymous: mapped.isAnonymous,
+      providerId: mapped.providerId,
+    });
+    return true;
+  }, []);
+
   /**
    * Google アカウントでログイン / アカウント昇格
    */
@@ -291,13 +409,7 @@ export function useAuth() {
       } else {
         // 通常の新規ログインまたは再ログイン
         const result = await signInWithPopup(auth, provider);
-        const mapped = mapFirebaseUser(result.user);
-        setRawFirebaseUser(result.user);
-        setUser(mapped);
-        await updateUserAuthMetaInFirestore(result.user.uid, {
-          isAnonymous: mapped.isAnonymous,
-          providerId: mapped.providerId,
-        });
+        await completeExistingUserLogin(result.user);
       }
     } catch (err: unknown) {
       const error = err as AuthError;
@@ -308,13 +420,7 @@ export function useAuth() {
         if (credential) {
           try {
             const result = await signInWithCredential(auth, credential);
-            const mapped = mapFirebaseUser(result.user);
-            setRawFirebaseUser(result.user);
-            setUser(mapped);
-            await updateUserAuthMetaInFirestore(result.user.uid, {
-              isAnonymous: mapped.isAnonymous,
-              providerId: mapped.providerId,
-            });
+            await completeExistingUserLogin(result.user);
           } catch (fallbackErr: unknown) {
             const fbErr = fallbackErr as AuthError;
             setAuthError(formatAuthErrorMessage(fbErr, 'Googleログインに失敗しました。'));
@@ -326,9 +432,11 @@ export function useAuth() {
         setAuthError(formatAuthErrorMessage(error, 'Googleログインに失敗しました。'));
       }
     } finally {
-      setIsLoading(false);
+      if (auth.currentUser !== null) {
+        setIsLoading(false);
+      }
     }
-  }, [rawFirebaseUser]);
+  }, [rawFirebaseUser, completeExistingUserLogin]);
 
   /**
    * X (Twitter) アカウントでログイン / アカウント昇格
@@ -356,13 +464,7 @@ export function useAuth() {
         });
       } else {
         const result = await signInWithPopup(auth, provider);
-        const mapped = mapFirebaseUser(result.user);
-        setRawFirebaseUser(result.user);
-        setUser(mapped);
-        await updateUserAuthMetaInFirestore(result.user.uid, {
-          isAnonymous: mapped.isAnonymous,
-          providerId: mapped.providerId,
-        });
+        await completeExistingUserLogin(result.user);
       }
     } catch (err: unknown) {
       const error = err as AuthError;
@@ -372,13 +474,7 @@ export function useAuth() {
         if (credential) {
           try {
             const result = await signInWithCredential(auth, credential);
-            const mapped = mapFirebaseUser(result.user);
-            setRawFirebaseUser(result.user);
-            setUser(mapped);
-            await updateUserAuthMetaInFirestore(result.user.uid, {
-              isAnonymous: mapped.isAnonymous,
-              providerId: mapped.providerId,
-            });
+            await completeExistingUserLogin(result.user);
           } catch (fallbackErr: unknown) {
             const fbErr = fallbackErr as AuthError;
             setAuthError(formatAuthErrorMessage(fbErr, 'X (Twitter) ログインに失敗しました。'));
@@ -390,9 +486,11 @@ export function useAuth() {
         setAuthError(formatAuthErrorMessage(error, 'X (Twitter) ログインに失敗しました。'));
       }
     } finally {
-      setIsLoading(false);
+      if (auth.currentUser !== null) {
+        setIsLoading(false);
+      }
     }
-  }, [rawFirebaseUser]);
+  }, [rawFirebaseUser, completeExistingUserLogin]);
 
   /**
    * アカウント連携の解除（アンリンク）
@@ -470,40 +568,33 @@ export function useAuth() {
   }, []);
 
   /**
-   * アカウント削除・退会処理
+   * 退会処理（論理削除＋サインアウト）
    */
   const deleteAccount = useCallback(async (): Promise<void> => {
     setIsLoading(true);
     setAuthError(null);
 
-    try {
-      if (rawFirebaseUser) {
-        // Firestore 側を論理削除（Soft Delete）として記録し、Auth 削除完了後は onAuthStateChanged(null) に新規ゲスト発行を委譲
-        await markAccountDeletedInFirestore(rawFirebaseUser.uid);
-        await deleteUser(rawFirebaseUser);
-        if (auth && auth.currentUser !== null) {
-          setIsLoading(false);
-        }
-      } else {
-        clearLocalSessionStorage();
-        const localUid = getOrCreateLocalGuestUid();
-        setUser({
-          uid: localUid,
-          isAnonymous: true,
-          displayName: 'ゲスト馬主',
-          email: null,
-          photoURL: null,
-          providerId: 'anonymous',
-        });
+    if (rawFirebaseUser) {
+      const outcome = await executeAccountDeletion(rawFirebaseUser.uid);
+      if (!outcome.ok) {
+        setAuthError(outcome.errorMessage);
+        setIsLoading(false);
+        return;
+      }
+      if (!auth || auth.currentUser !== null) {
         setIsLoading(false);
       }
-    } catch (err: unknown) {
-      const error = err as AuthError;
-      if (error.code === 'auth/requires-recent-login') {
-        setAuthError('セキュリティ保護のため、一度ログインし直してから再度退会手続きを行ってください。');
-      } else {
-        setAuthError(error.message || 'アカウントの削除に失敗しました。');
-      }
+    } else {
+      clearLocalSessionStorage();
+      const localUid = getOrCreateLocalGuestUid();
+      setUser({
+        uid: localUid,
+        isAnonymous: true,
+        displayName: 'ゲスト馬主',
+        email: null,
+        photoURL: null,
+        providerId: 'anonymous',
+      });
       setIsLoading(false);
     }
   }, [rawFirebaseUser]);

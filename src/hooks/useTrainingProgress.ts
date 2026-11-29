@@ -121,6 +121,7 @@ export function useTrainingProgress(
 
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
+  const isAccountDeletedRef = useRef<boolean>(false);
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
   latestProgressRef.current = progress;
@@ -131,12 +132,14 @@ export function useTrainingProgress(
     if (!userId) {
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
+      isAccountDeletedRef.current = false;
       return;
     }
 
     if (syncedUserIdRef.current !== userId) {
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
+      isAccountDeletedRef.current = false;
     }
 
     let isMounted = true;
@@ -146,10 +149,13 @@ export function useTrainingProgress(
       if (!isMounted) return;
 
       if (result.isDeleted) {
+        isAccountDeletedRef.current = true;
         syncedUserIdRef.current = userId;
         lastSyncedSerializedRef.current = JSON.stringify(latestProgressRef.current);
         return;
       }
+
+      isAccountDeletedRef.current = false;
 
       if (result.progress) {
         const normalizedCloud = normalizeUserProgress(result.progress);
@@ -255,6 +261,7 @@ export function useTrainingProgress(
         syncedUserId: syncedUserIdRef.current,
         currentSerialized: serialized,
         lastSyncedSerialized: lastSyncedSerializedRef.current,
+        isAccountDeleted: isAccountDeletedRef.current,
       })
     ) {
       return;
