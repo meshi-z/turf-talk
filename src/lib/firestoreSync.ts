@@ -72,15 +72,16 @@ export function createInitialUserProgress(today: string = getLogicalDateString()
 }
 
 /**
- * 確定済みUIDから別のUIDへ切り替わった際（ログアウト後の新規匿名ゲスト移行・別アカウントログイン時）に、
- * 前のユーザーのメモリ進捗を初期化すべきか判定する。
+ * 確定済みUIDからログアウト（null遷移）または別のUIDへ切り替わった際に、
+ * 前のユーザーのメモリ進捗を即時初期化すべきか判定する。
  * 初回起動時（previousOwnerUid が null）や同一UIDでのアカウント昇格（linkWithPopup）・連携解除（unlink）では false を返す。
  */
 export function shouldResetProgressForUserSwitch(
   previousOwnerUid: string | null | undefined,
   nextUid: string | null | undefined
 ): boolean {
-  if (!previousOwnerUid || !nextUid) return false;
+  if (!previousOwnerUid) return false;
+  if (!nextUid) return true;
   return previousOwnerUid !== nextUid;
 }
 

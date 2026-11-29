@@ -318,18 +318,22 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
     );
   });
 
-  test('handleSignOut clears local session storage before signOut(auth) (#159)', () => {
+  test('handleSignOut and deleteAccount delegate anonymous re-login to onAuthStateChanged(null) after immediate session clear (#159)', () => {
     const source = fs.readFileSync(new URL('../src/hooks/useAuth.ts', import.meta.url), 'utf-8');
     const signOutBlockMatch = source.match(/const handleSignOut = useCallback\([\s\S]*?\}, \[\]\);/);
     assert.ok(signOutBlockMatch, 'handleSignOut block should exist in useAuth.ts');
-    const block = signOutBlockMatch[0];
-    const clearIndex = block.indexOf('clearLocalSessionStorage()');
-    const firebaseSignOutIndex = block.indexOf('await signOut(auth)');
-    assert.ok(clearIndex !== -1, 'handleSignOut should call clearLocalSessionStorage()');
-    assert.ok(firebaseSignOutIndex !== -1, 'handleSignOut should call await signOut(auth)');
+    const signOutBlock = signOutBlockMatch[0];
     assert.ok(
-      clearIndex < firebaseSignOutIndex,
-      'clearLocalSessionStorage() must run before await signOut(auth) so anonymous re-login sees clean storage'
+      signOutBlock.indexOf('clearLocalSessionStorage()') < signOutBlock.indexOf('await signOut(auth)'),
+      'clearLocalSessionStorage() must run before await signOut(auth)'
+    );
+
+    // signInAnonymously は onAuthStateChanged 内の1箇所のみで呼ばれ、deleteAccount で二重実行されないこと
+    const anonymousSignInMatches = source.match(/signInAnonymously\(/g) ?? [];
+    assert.strictEqual(
+      anonymousSignInMatches.length,
+      1,
+      'signInAnonymously should only be invoked once inside onAuthStateChanged(null)'
     );
   });
 });

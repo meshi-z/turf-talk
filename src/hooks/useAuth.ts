@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   signInAnonymously,
   onAuthStateChanged,
@@ -201,11 +201,13 @@ export function useAuth() {
   const [rawFirebaseUser, setRawFirebaseUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const hadSignedInUserRef = useRef<boolean>(false);
 
   useEffect(() => {
     // Firebase 未設定（ローカル開発・未登録状態）の場合はオフラインゲストとして安全に起動
     if (!isFirebaseConfigured() || !auth) {
       const localUid = getOrCreateLocalGuestUid();
+      hadSignedInUserRef.current = true;
       setUser({
         uid: localUid,
         isAnonymous: true,
@@ -222,18 +224,29 @@ export function useAuth() {
 
     const unsubscribe = onAuthStateChanged(currentAuth, async (firebaseUser) => {
       if (firebaseUser) {
+        hadSignedInUserRef.current = true;
         setRawFirebaseUser(firebaseUser);
         setUser(mapFirebaseUser(firebaseUser));
         setIsLoading(false);
       } else {
+        // ログアウト・退会による未ログイン遷移時は、通信完了を待たず即座に前ユーザー表示とキャッシュを消去する
+        if (hadSignedInUserRef.current) {
+          clearLocalSessionStorage();
+        }
+        setIsLoading(true);
+        setRawFirebaseUser(null);
+        setUser(null);
+
         // 未ログイン時は自動的に匿名ユーザーとしてサインイン（参入障壁ゼロ）
         try {
           const cred = await signInAnonymously(currentAuth);
+          hadSignedInUserRef.current = true;
           setRawFirebaseUser(cred.user);
           setUser(mapFirebaseUser(cred.user));
         } catch (error) {
           console.warn('[useAuth] Anonymous sign-in failed, falling back to local guest:', error);
           const localUid = getOrCreateLocalGuestUid();
+          hadSignedInUserRef.current = true;
           setUser({
             uid: localUid,
             isAnonymous: true,
@@ -438,20 +451,20 @@ export function useAuth() {
   /**
    * ログアウト
    */
-  const handleSignOut = useCallback(async (): Promise<boolean> => {
-    if (!auth) return false;
+  const handleSignOut = useCallback(async (): Promise<void> => {
+    if (!auth) return;
     setIsLoading(true);
     setAuthError(null);
     try {
       clearLocalSessionStorage();
       await signOut(auth);
-      // ログアウト後は自動的に新規の匿名ユーザーに切り替わる
-      return true;
+      // onAuthStateChanged(null) 側で新規匿名ゲスト発行完了後に isLoading を解除する
+      if (auth.currentUser !== null) {
+        setIsLoading(false);
+      }
     } catch (err: unknown) {
       const error = err as AuthError;
       setAuthError(error.message || 'ログアウトに失敗しました。');
-      return false;
-    } finally {
       setIsLoading(false);
     }
   }, []);
@@ -459,25 +472,20 @@ export function useAuth() {
   /**
    * アカウント削除・退会処理
    */
-  const deleteAccount = useCallback(async (): Promise<boolean> => {
+  const deleteAccount = useCallback(async (): Promise<void> => {
     setIsLoading(true);
     setAuthError(null);
 
     try {
       if (rawFirebaseUser) {
-        // Firestore 側を論理削除（Soft Delete）として記録
+        // Firestore 側を論理削除（Soft Delete）として記録し、Auth 削除完了後は onAuthStateChanged(null) に新規ゲスト発行を委譲
         await markAccountDeletedInFirestore(rawFirebaseUser.uid);
         await deleteUser(rawFirebaseUser);
-      }
-      // ローカルの全進捗・セッションデータを初期化
-      clearLocalSessionStorage();
-
-      // 退会後は自動的に新しいゲストとして再初期化
-      if (auth && isFirebaseConfigured()) {
-        const cred = await signInAnonymously(auth);
-        setRawFirebaseUser(cred.user);
-        setUser(mapFirebaseUser(cred.user));
+        if (auth && auth.currentUser !== null) {
+          setIsLoading(false);
+        }
       } else {
+        clearLocalSessionStorage();
         const localUid = getOrCreateLocalGuestUid();
         setUser({
           uid: localUid,
@@ -487,8 +495,8 @@ export function useAuth() {
           photoURL: null,
           providerId: 'anonymous',
         });
+        setIsLoading(false);
       }
-      return true;
     } catch (err: unknown) {
       const error = err as AuthError;
       if (error.code === 'auth/requires-recent-login') {
@@ -496,8 +504,6 @@ export function useAuth() {
       } else {
         setAuthError(error.message || 'アカウントの削除に失敗しました。');
       }
-      return false;
-    } finally {
       setIsLoading(false);
     }
   }, [rawFirebaseUser]);

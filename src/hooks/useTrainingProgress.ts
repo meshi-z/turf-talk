@@ -59,31 +59,6 @@ import {
   type SummaryCalcOptions,
 } from '../lib/firestoreSync.ts';
 
-const DEFAULT_PROGRESS: UserProgress = {
-  lastTrainingDate: null,
-  streakDays: 0, // 新規利用時の初期値0日
-  condition: 'heavy',
-  horseName: 'ターフスター',
-  horseWeight: 500,
-  completedToday: false,
-  learnedPhraseIds: [],
-  lapCount: 1,
-  lapLearnedPhraseIds: [],
-  todayPhraseIds: [],
-  todayWoodchipPhraseIds: [],
-  completedCoursesToday: [],
-  weekdayTrainingDays: 0, // 新規利用時の初期値0日（太め残り）
-  carrotCount: 1, // 初期所持数1個（お試し・安心設計）
-  lastCarrotUsedDate: null,
-  currentWeekMonday: null,
-  lastRaceWeekMonday: null,
-  hasCompletedWeeklyRace: false,
-  careerHorse: createDefaultCareerHorse(),
-  hallOfFame: [],
-  bookmarkedPhraseIds: [],
-  phrasePartners: {},
-};
-
 // 曜日連動の調教日数シミュレーション用テーブル（月: 0日, 火: 1日, 水: 2日, 木: 3日, 金: 4日, 土: 5日, 日: 5日）
 const SIMULATED_WEEKDAY_DAYS_BY_DAY: Record<DayOfWeek, number> = {
   1: 0,
@@ -117,7 +92,7 @@ export function useTrainingProgress(
       const saved = localStorage.getItem(USER_PROGRESS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        return normalizeUserProgress(parsed, DEFAULT_PROGRESS);
+        return normalizeUserProgress(parsed);
       }
     } catch {
       // LocalStorage読み取り失敗時のフォールバック
@@ -131,19 +106,17 @@ export function useTrainingProgress(
   const [debugCareerWeek, setDebugCareerWeek] = useState<CareerWeek | null>(null);
   const [debugRaceCompleted, setDebugRaceCompleted] = useState<boolean | null>(null);
 
-  // 別UIDへ切り替わった際（ログアウト後の新規匿名ゲスト移行・別アカウントログイン時）はメモリ状態を初期化する
-  if (userId) {
-    if (ownerUserId === null) {
-      setOwnerUserId(userId);
-    } else if (shouldResetProgressForUserSwitch(ownerUserId, userId)) {
-      setOwnerUserId(userId);
-      setProgress(createInitialUserProgress());
-      setDebugDayOfWeek(null);
-      setDebugWeekdayDays(null);
-      setDebugCarrotCount(null);
-      setDebugCareerWeek(null);
-      setDebugRaceCompleted(null);
-    }
+  // ログアウト（null遷移）または別UIDへ切り替わった際は、通信完了や描画より前にメモリ状態を即時初期化する
+  if (shouldResetProgressForUserSwitch(ownerUserId, userId)) {
+    setOwnerUserId(userId ?? null);
+    setProgress(createInitialUserProgress());
+    setDebugDayOfWeek(null);
+    setDebugWeekdayDays(null);
+    setDebugCarrotCount(null);
+    setDebugCareerWeek(null);
+    setDebugRaceCompleted(null);
+  } else if (ownerUserId === null && userId) {
+    setOwnerUserId(userId);
   }
 
   const syncedUserIdRef = useRef<string | null>(null);
@@ -179,7 +152,7 @@ export function useTrainingProgress(
       }
 
       if (result.progress) {
-        const normalizedCloud = normalizeUserProgress(result.progress, DEFAULT_PROGRESS);
+        const normalizedCloud = normalizeUserProgress(result.progress);
         const serializedCloud = JSON.stringify(normalizedCloud);
         lastSyncedSerializedRef.current = serializedCloud;
         syncedUserIdRef.current = userId;
@@ -266,7 +239,7 @@ export function useTrainingProgress(
   }, [userId]);
 
   useEffect(() => {
-    if (userId && ownerUserId !== userId) {
+    if (!userId || ownerUserId !== userId) {
       return;
     }
     latestProgressRef.current = progress;
@@ -277,7 +250,6 @@ export function useTrainingProgress(
       // 保存エラーは無視
     }
     if (
-      !userId ||
       shouldSkipCloudSave({
         userId,
         syncedUserId: syncedUserIdRef.current,
@@ -659,33 +631,14 @@ export function useTrainingProgress(
 
   const resetProgressForDemo = () => {
     const today = getLogicalDateString();
-    const initialColor = rollHorseCoatColor();
-    const initialName = generateRandomHorseName();
     const freshHorse = createDefaultCareerHorse({
-      name: initialName,
-      color: initialColor,
+      name: generateRandomHorseName(),
+      color: rollHorseCoatColor(),
     });
     setProgress({
-      ...DEFAULT_PROGRESS,
+      ...createInitialUserProgress(today),
       horseName: freshHorse.name,
-      horseWeight: 500,
-      condition: 'heavy',
-      lastTrainingDate: null,
-      completedToday: false,
-      learnedPhraseIds: [],
-      lapCount: 1,
-      lapLearnedPhraseIds: [],
-      todayPhraseIds: [],
-      todayWoodchipPhraseIds: [],
-      completedCoursesToday: [],
-      weekdayTrainingDays: 0,
-      currentWeekMonday: getLogicalWeekMonday(today),
-      lastRaceWeekMonday: null,
-      hasCompletedWeeklyRace: false,
       careerHorse: freshHorse,
-      hallOfFame: [],
-      bookmarkedPhraseIds: [],
-      phrasePartners: {},
     });
     setDebugDayOfWeek(null);
     setDebugWeekdayDays(null);
