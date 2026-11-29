@@ -4,6 +4,7 @@ import {
   fetchAllCloudPhrasesForAdmin,
   fetchAllUsersForAdmin,
   getRouteLabel,
+  resolveEffectiveUserProgressPercent,
   restoreUserAccountByAdmin,
   saveCloudPhraseByAdmin,
   toggleCloudPhrasePublishByAdmin,
@@ -727,7 +728,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                           </div>
                           <div className="flex items-center justify-between">
                             <span className="font-bold text-sm font-racing-num text-[#071D13]">
-                              {u.learnedCount} / {totalMasterPhrases} 問 ({u.progressPercent}%)
+                              {u.learnedCount} / {totalMasterPhrases} 問 (
+                              {resolveEffectiveUserProgressPercent(u, totalMasterPhrases)}%)
                             </span>
                             <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
                               🔥 {u.streakDays} 日連続

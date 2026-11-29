@@ -65,6 +65,7 @@ export function App() {
     markHelpGuideSeen();
     setIsHelpOpen(false);
   };
+  const { phrases, refreshPhrases } = usePhrases();
   const {
     progress,
     recordTodayPhrases,
@@ -95,8 +96,7 @@ export function App() {
     setDebugRaceCompleted,
     conditionTier,
     markRaceCompleted,
-  } = useTrainingProgress(user?.uid);
-  const { phrases, refreshPhrases } = usePhrases();
+  } = useTrainingProgress(user?.uid, phrases);
 
   const [raceRemainingReserves, setRaceRemainingReserves] = useState<number>(0);
   const [raceCarrotReward, setRaceCarrotReward] = useState<number>(0);
@@ -108,7 +108,14 @@ export function App() {
       const existing = getPhrasesByIds(phrases, progress.todayPhraseIds);
       if (existing.length > 0) return existing;
     }
-    return selectDailyPhrases(phrases, progress.learnedPhraseIds, todayString, 3, 'uphill').questions;
+    return selectDailyPhrases(
+      phrases,
+      progress.learnedPhraseIds,
+      todayString,
+      3,
+      'uphill',
+      progress.lapLearnedPhraseIds
+    ).questions;
   });
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [score, setScore] = useState(0);
@@ -137,7 +144,8 @@ export function App() {
         progress.learnedPhraseIds,
         todayString,
         3,
-        course
+        course,
+        progress.lapLearnedPhraseIds
       );
       questions = selected.questions;
       recordTodayPhrases(
@@ -159,7 +167,8 @@ export function App() {
       phrases,
       progress.learnedPhraseIds,
       3,
-      course
+      course,
+      progress.lapLearnedPhraseIds
     );
     setSessionQuestions(selected.questions);
     setCurrentQuestionIndex(0);
@@ -308,6 +317,7 @@ export function App() {
               onOpenAdmin={() => setCurrentScreen('admin')}
               onAddSampleHallOfFame={addSampleHallOfFameForDemo}
               totalPhrases={phrases.length}
+              phrases={phrases}
             />
           )}
 
@@ -373,7 +383,7 @@ export function App() {
           )}
 
           {currentScreen === 'debug-questions' && (
-            <DebugQuestionsScreen onBackToHome={handleGoHome} />
+            <DebugQuestionsScreen onBackToHome={handleGoHome} phrases={phrases} />
           )}
 
           {currentScreen === 'phrase-book' && (

@@ -1061,10 +1061,10 @@
           </div>
           <div class="sub-card">
             <div class="sub-card-header">
-              <span class="sub-card-title">復習 &amp; 追加トレーニング</span>
-              <span class="badge badge-navy">EXTRA</span>
+              <span class="sub-card-title">復習 &amp; 周回・問題追加対応</span>
+              <span class="badge badge-navy">EXTRA / LAP</span>
             </div>
-            <p>当日調教完了後も「本日の3問復習」および「追加トレーニング（未習得2問＋既習1問をランダム選出）」を何度でも受講可能。ゲームバランス保護のためストリークや調教日数は不変。</p>
+            <p>当日調教完了後も「本日の3問復習」および「追加トレーニング」を何度でも受講可能。全問制覇後も累積習得履歴（<code>learnedPhraseIds</code>・達成率100%）を維持したまま <code>lapLearnedPhraseIds</code> で2周目以降を一巡管理し、新問追加時は未習得分を即座に優先出題。</p>
           </div>
         </div>
 
@@ -1215,7 +1215,7 @@
               <span class="badge badge-green">INHERITANCE</span>
             </div>
             <ul>
-              <li><strong>次世代へ引き継ぐデータ:</strong> 連続学習ストリーク（<code>streakDays</code>）、にんじん所持数（<code>carrotCount</code>）、通算習得フレーズ（<code>learnedPhraseIds</code> / <code>lapCount</code>）、殿堂入り履歴（<code>hallOfFame</code>）、各フレーズの初習得パートナー馬記録（<code>phrasePartners</code>）。</li>
+              <li><strong>次世代へ引き継ぐデータ:</strong> 連続学習ストリーク（<code>streakDays</code>）、にんじん所持数（<code>carrotCount</code>）、通算習得フレーズ・周回進捗（<code>learnedPhraseIds</code> / <code>lapCount</code> / <code>lapLearnedPhraseIds</code>）、殿堂入り履歴（<code>hallOfFame</code>）、各フレーズの初習得パートナー馬記録（<code>phrasePartners</code>）。</li>
               <li><strong>新世代で初期化されるデータ:</strong> <code>careerHorse</code>（<code>generation + 1</code>, <code>currentWeek: 1</code>, <code>weight: 484</code>, <code>hasTrained: false</code>）、週間調教消化日数（<code>weekdayTrainingDays: 0</code>, <code>condition: 'heavy'</code>, <code>horseWeight: 500</code>）。</li>
               <li><strong>同週末の連続出走防止ガード:</strong> 土日にWeek 4を完走して世代交代した場合、誕生した新馬は当該週末中は「🌿 新馬入厩・来週末デビュー」となり、翌週月曜午前4時の週替わり後にWeek 1出走が解放される。</li>
             </ul>

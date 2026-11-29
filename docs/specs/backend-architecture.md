@@ -113,12 +113,12 @@ export interface UserDocument {
   deletedAt: string | null;                  // 退会日時（復旧対応・離脱分析用）
 
   // ── 管理者用・一覧検索用サマリー項目 (集計・ソートの高速化) ──
-  learnedCount: number;         // 履修済み問題数 (learnedPhraseIds.length)
-  progressPercent: number;      // 消化率 (0.0 〜 100.0)
+  learnedCount: number;         // 有効マスター内の履修済み問題数 (全問制覇後も保持)
+  progressPercent: number;      // 現在の有効マスター総数に対する消化率 (0.0 〜 100.0)
   streakDays: number;           // 連続学習日数
   carrotCount: number;          // 所持にんじん数
   currentHorseName: string;     // 現在の愛馬名
-  currentHorseClass: string;    // 現在の競走馬クラス (例: "Debut", "G1", "Open")
+  currentHorseRoute: string;    // 現在の選択路線ID
   currentHorseWeek: number;     // キャリア週 (1〜4)
   totalRaceWins: number;        // 通算勝利数
   totalHallOfFameCount: number; // 殿堂入り頭数
@@ -129,8 +129,9 @@ export interface UserDocument {
     condition: string;
     horseWeight: number;
     completedToday: boolean;
-    learnedPhraseIds: string[];
-    lapCount: number;
+    learnedPhraseIds: string[]; // 累積習得フレーズID（永久保持）
+    lapCount: number;           // 周回数
+    lapLearnedPhraseIds?: string[]; // 現在の周回内で消化済みのフレーズID
     todayPhraseIds: string[];
     todayWoodchipPhraseIds: string[];
     completedCoursesToday: string[];

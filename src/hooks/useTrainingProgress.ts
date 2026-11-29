@@ -53,6 +53,7 @@ import {
   normalizeUserProgress,
   shouldSkipCloudSave,
   type CloudProgressResult,
+  type SummaryCalcOptions,
 } from '../lib/firestoreSync.ts';
 
 const STORAGE_KEY = 'turftalk_user_progress_v1';
@@ -66,6 +67,7 @@ const DEFAULT_PROGRESS: UserProgress = {
   completedToday: false,
   learnedPhraseIds: [],
   lapCount: 1,
+  lapLearnedPhraseIds: [],
   todayPhraseIds: [],
   todayWoodchipPhraseIds: [],
   completedCoursesToday: [],
@@ -92,7 +94,22 @@ const SIMULATED_WEEKDAY_DAYS_BY_DAY: Record<DayOfWeek, number> = {
   0: 5,
 };
 
-export function useTrainingProgress(userId?: string | null) {
+function buildSummaryOptions(
+  activePhrases?: readonly { id: string }[]
+): SummaryCalcOptions | undefined {
+  if (!activePhrases || activePhrases.length === 0) {
+    return undefined;
+  }
+  return {
+    totalQuestionCount: activePhrases.length,
+    validPhraseIds: new Set(activePhrases.map((p) => p.id)),
+  };
+}
+
+export function useTrainingProgress(
+  userId?: string | null,
+  activePhrases?: readonly { id: string }[]
+) {
   const [progress, setProgress] = useState<UserProgress>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -118,6 +135,8 @@ export function useTrainingProgress(userId?: string | null) {
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
   const latestProgressRef = useRef<UserProgress>(progress);
+  const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
+  activePhrasesRef.current = activePhrases;
 
   // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
   useEffect(() => {
@@ -154,7 +173,12 @@ export function useTrainingProgress(userId?: string | null) {
         const currentProgress = latestProgressRef.current;
         const serializedCurrent = JSON.stringify(currentProgress);
         lastSyncedSerializedRef.current = serializedCurrent;
-        saveUserProgressToFirestore(userId, currentProgress).catch((err) => {
+        saveUserProgressToFirestore(
+          userId,
+          currentProgress,
+          undefined,
+          buildSummaryOptions(activePhrasesRef.current)
+        ).catch((err) => {
           console.warn('[useTrainingProgress] Initial cloud document creation failed:', err);
         });
       }
@@ -241,7 +265,12 @@ export function useTrainingProgress(userId?: string | null) {
       return;
     }
     lastSyncedSerializedRef.current = serialized;
-    saveUserProgressToFirestore(userId, progress).catch((err) => {
+    saveUserProgressToFirestore(
+      userId,
+      progress,
+      undefined,
+      buildSummaryOptions(activePhrasesRef.current)
+    ).catch((err) => {
       console.warn('[useTrainingProgress] Background cloud sync failed:', err);
     });
   }, [progress, userId]);
@@ -336,12 +365,21 @@ export function useTrainingProgress(userId?: string | null) {
       // 調教日数に応じたコンディションを算出
       const tier = getConditionFromDays(nextWeekdayDays);
 
-      const { nextLearnedIds, nextLapCount } = calculateNextProgressAfterCompletion(
-        prev.learnedPhraseIds,
-        prev.lapCount,
-        correctPhraseIds,
-        totalPhrasesCount ?? INITIAL_PHRASES.length
-      );
+      const activeList = activePhrasesRef.current;
+      const validMasterIds =
+        activeList && activeList.length > 0 ? activeList.map((p) => p.id) : undefined;
+      const effectiveTotalCount =
+        totalPhrasesCount ?? validMasterIds?.length ?? INITIAL_PHRASES.length;
+
+      const { nextLearnedIds, nextLapCount, nextLapLearnedIds } =
+        calculateNextProgressAfterCompletion(
+          prev.learnedPhraseIds,
+          prev.lapCount,
+          correctPhraseIds,
+          effectiveTotalCount,
+          prev.lapLearnedPhraseIds,
+          validMasterIds
+        );
 
       const nextTodayPhraseIds =
         course === 'uphill'
@@ -380,6 +418,7 @@ export function useTrainingProgress(userId?: string | null) {
         completedToday: true,
         learnedPhraseIds: nextLearnedIds,
         lapCount: nextLapCount,
+        lapLearnedPhraseIds: nextLapLearnedIds,
         todayPhraseIds: nextTodayPhraseIds,
         todayWoodchipPhraseIds: nextTodayWoodchipPhraseIds,
         completedCoursesToday: nextCompletedCourses,
@@ -612,6 +651,7 @@ export function useTrainingProgress(userId?: string | null) {
       completedToday: false,
       learnedPhraseIds: [],
       lapCount: 1,
+      lapLearnedPhraseIds: [],
       todayPhraseIds: [],
       todayWoodchipPhraseIds: [],
       completedCoursesToday: [],
@@ -622,6 +662,7 @@ export function useTrainingProgress(userId?: string | null) {
       careerHorse: freshHorse,
       hallOfFame: [],
       bookmarkedPhraseIds: [],
+      phrasePartners: {},
     });
     setDebugDayOfWeek(null);
     setDebugWeekdayDays(null);

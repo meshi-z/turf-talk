@@ -23,7 +23,7 @@ import {
   SlidersHorizontal,
   AlertTriangle,
 } from 'lucide-react';
-import { INITIAL_PHRASES } from '../data/phrases';
+import { INITIAL_PHRASES, type PhraseItem } from '../data/phrases';
 import {
   type DayOfWeek,
   type AppMode,
@@ -73,6 +73,7 @@ interface HomeScreenProps {
   onOpenDebugQuestions?: () => void;
   onOpenPhraseBook?: () => void;
   totalPhrases?: number;
+  phrases?: readonly PhraseItem[];
   onOpenHallOfFame?: () => void;
   onAddSampleHallOfFame?: () => void;
   onOpenAdmin?: () => void;
@@ -113,6 +114,7 @@ export const HomeScreen: FC<HomeScreenProps> = ({
   onAddSampleHallOfFame,
   onOpenAdmin,
   totalPhrases: customTotalPhrases,
+  phrases,
 }) => {
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameInput, setNameInput] = useState(progress.careerHorse.name);
@@ -126,9 +128,13 @@ export const HomeScreen: FC<HomeScreenProps> = ({
     peak: { text: '絶好調 ⤴', color: 'text-amber-950 bg-[#E6C762] border-[#C59B27]' },
   }[progress.condition];
 
-  const totalPhrases = customTotalPhrases ?? INITIAL_PHRASES.length;
-  const learnedCount = progress.learnedPhraseIds.length;
-  const progressPercent = Math.min(100, Math.round((learnedCount / totalPhrases) * 100));
+  const totalPhrases = customTotalPhrases ?? phrases?.length ?? INITIAL_PHRASES.length;
+  const learnedSet = new Set(progress.learnedPhraseIds ?? []);
+  const learnedCount = phrases
+    ? phrases.filter((p) => learnedSet.has(p.id)).length
+    : learnedSet.size;
+  const progressPercent =
+    totalPhrases > 0 ? Math.min(100, Math.round((learnedCount / totalPhrases) * 100)) : 0;
 
   const isWeekendMode = appMode === 'weekend';
 
@@ -852,7 +858,7 @@ export const HomeScreen: FC<HomeScreenProps> = ({
                   競馬英語フレーズ図鑑
                 </h4>
                 <span className="text-[10px] font-bold font-racing-num bg-[#071D13] text-[#E6C762] px-2 py-0.5 rounded-xs border border-[#C59B27]/50">
-                  {progress.learnedPhraseIds?.length ?? 0} / {totalPhrases} 習得
+                  {learnedCount} / {totalPhrases} 習得
                 </span>
               </div>
               <p className="text-xs text-[#C8D8CE] mt-0.5">
@@ -1136,7 +1142,7 @@ export const HomeScreen: FC<HomeScreenProps> = ({
                 className="w-full py-2 px-3 rounded-xl text-xs font-bold bg-[#FFFDF9] hover:bg-stone-100 text-[#0D3322] border border-[#0D3322]/30 shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <BookOpen className="w-3.5 h-3.5 text-[#0D3322]" />
-                <span>問題・解答一覧を表示（全120問・校正用）</span>
+                <span>問題・解答一覧を表示（全{totalPhrases}問・校正用）</span>
               </button>
             </div>
           )}

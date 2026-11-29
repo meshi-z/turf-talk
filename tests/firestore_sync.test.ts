@@ -89,6 +89,27 @@ describe('Firestore summary calculations (calculateUserSummary)', () => {
     };
     const fullSummary = calculateUserSummary(fullProgress);
     assert.strictEqual(fullSummary.progressPercent, 100);
+
+    // 後から問題が追加されて全150問になった場合: 120問習得時は 80.0% として正確に算出されること
+    const progressWith120 = {
+      ...baseProgress,
+      learnedPhraseIds: Array.from({ length: 120 }, (_, i) => `p_${i}`),
+    };
+    const expandedSummary = calculateUserSummary(progressWith120, 150);
+    assert.strictEqual(expandedSummary.learnedCount, 120);
+    assert.strictEqual(expandedSummary.progressPercent, 80.0);
+
+    // validPhraseIds 指定時: 非公開化された旧クラウドIDを除外して有効マスターのみをカウントすること
+    const validIds = new Set(['p_0', 'p_1', 'p_2', 'p_3']);
+    const filteredSummary = calculateUserSummary(
+      {
+        ...baseProgress,
+        learnedPhraseIds: ['p_0', 'p_1', 'unpublished_old_cloud_id'],
+      },
+      { totalQuestionCount: 4, validPhraseIds: validIds }
+    );
+    assert.strictEqual(filteredSummary.learnedCount, 2);
+    assert.strictEqual(filteredSummary.progressPercent, 50.0);
   });
 
   test('extracts career horse status, race wins, and hall of fame count', () => {
@@ -267,5 +288,32 @@ describe('Multi-device sync guard & cloud normalization (Issue #137)', () => {
     assert.strictEqual(syncedOnDeviceA.completedToday, true);
     assert.deepStrictEqual(syncedOnDeviceA.completedCoursesToday, ['uphill']);
     assert.deepStrictEqual(syncedOnDeviceA.learnedPhraseIds, ['p1', 'p2', 'p3']);
+  });
+
+  test('normalizeUserProgress restores wiped learnedPhraseIds from factual phrasePartners on lap >= 2 (Issue #158)', () => {
+    const today = '2026-11-29';
+    const partnersRecord = Object.fromEntries(
+      Array.from({ length: 120 }, (_, i) => [
+        `phrase-${String(i + 1).padStart(3, '0')}`,
+        { generation: 1, name: 'ターフスター', color: '鹿毛' as const },
+      ])
+    );
+
+    // 旧バグで120問制覇直後に learnedPhraseIds が空になり、2周目で2問だけ解いた状態のデータ
+    const wipedProgress: Partial<UserProgress> = {
+      lastTrainingDate: today,
+      lapCount: 2,
+      learnedPhraseIds: ['phrase-001', 'phrase-002'],
+      phrasePartners: partnersRecord,
+    };
+
+    const restored = normalizeUserProgress(wipedProgress, undefined, today);
+    assert.strictEqual(restored.lapCount, 2);
+    assert.strictEqual(restored.learnedPhraseIds.length, 120, 'All 120 factual mastered IDs should be restored');
+    assert.deepStrictEqual(
+      restored.lapLearnedPhraseIds,
+      ['phrase-001', 'phrase-002'],
+      '2nd lap progress before migration should be preserved in lapLearnedPhraseIds'
+    );
   });
 });
