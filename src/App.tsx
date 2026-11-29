@@ -56,6 +56,7 @@ export function App() {
     unlinkAccount: handleUnlinkAccount,
     signOut: handleSignOut,
     deleteAccount: handleDeleteAccount,
+    forceSignOutDeletedAccount,
   } = useAuth();
 
   const handleOpenHelp = () => {
@@ -97,7 +98,7 @@ export function App() {
     setDebugRaceCompleted,
     conditionTier,
     markRaceCompleted,
-  } = useTrainingProgress(user?.uid, phrases);
+  } = useTrainingProgress(user?.uid, phrases, forceSignOutDeletedAccount);
 
   const [raceRemainingReserves, setRaceRemainingReserves] = useState<number>(0);
   const [raceCarrotReward, setRaceCarrotReward] = useState<number>(0);

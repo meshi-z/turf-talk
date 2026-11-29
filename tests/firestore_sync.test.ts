@@ -224,6 +224,18 @@ describe('Multi-device sync guard & cloud normalization (Issue #137)', () => {
       }),
       false
     );
+
+    // 6. 退会済み（isAccountDeleted: true）ドキュメントに対しては初期値による上書き保存を常にブロック（#160）
+    assert.strictEqual(
+      shouldSkipCloudSave({
+        userId: 'user_deleted_160',
+        syncedUserId: 'user_deleted_160',
+        currentSerialized: '{"horseName":"ターフスター","streakDays":0}',
+        lastSyncedSerialized: '{"horseName":"旧愛馬","streakDays":30}',
+        isAccountDeleted: true,
+      }),
+      true
+    );
   });
 
   test('normalizeUserProgress reconciles multi-device horse name and training lock state from cloud', () => {

@@ -84,7 +84,8 @@ function buildSummaryOptions(
 
 export function useTrainingProgress(
   userId?: string | null,
-  activePhrases?: readonly { id: string }[]
+  activePhrases?: readonly { id: string }[],
+  onAccountDeleted?: () => void
 ) {
   const [ownerUserId, setOwnerUserId] = useState<string | null>(userId ?? null);
   const [progress, setProgress] = useState<UserProgress>(() => {
@@ -121,22 +122,27 @@ export function useTrainingProgress(
 
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
+  const isAccountDeletedRef = useRef<boolean>(false);
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
+  const onAccountDeletedRef = useRef<(() => void) | undefined>(onAccountDeleted);
   latestProgressRef.current = progress;
   activePhrasesRef.current = activePhrases;
+  onAccountDeletedRef.current = onAccountDeleted;
 
   // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
   useEffect(() => {
     if (!userId) {
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
+      isAccountDeletedRef.current = false;
       return;
     }
 
     if (syncedUserIdRef.current !== userId) {
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
+      isAccountDeletedRef.current = false;
     }
 
     let isMounted = true;
@@ -146,10 +152,17 @@ export function useTrainingProgress(
       if (!isMounted) return;
 
       if (result.isDeleted) {
+        const wasAlreadyDeleted = isAccountDeletedRef.current;
+        isAccountDeletedRef.current = true;
         syncedUserIdRef.current = userId;
         lastSyncedSerializedRef.current = JSON.stringify(latestProgressRef.current);
+        if (!wasAlreadyDeleted) {
+          onAccountDeletedRef.current?.();
+        }
         return;
       }
+
+      isAccountDeletedRef.current = false;
 
       if (result.progress) {
         const normalizedCloud = normalizeUserProgress(result.progress);
@@ -255,6 +268,7 @@ export function useTrainingProgress(
         syncedUserId: syncedUserIdRef.current,
         currentSerialized: serialized,
         lastSyncedSerialized: lastSyncedSerializedRef.current,
+        isAccountDeleted: isAccountDeletedRef.current,
       })
     ) {
       return;

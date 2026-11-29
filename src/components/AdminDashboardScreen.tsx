@@ -104,7 +104,10 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const handleRestore = async (uid: string) => {
     const ok = await restoreUserAccountByAdmin(uid);
     if (ok) {
-      showFeedback(`ユーザー ${uid} のアカウントを正常に復元しました`, 'success');
+      showFeedback(
+        `ユーザー ${uid} の退会状態を解除しました（元の連携アカウントで再ログイン可能です）`,
+        'success'
+      );
       setUsers((prev) =>
         prev.map((u) => (u.uid === uid ? { ...u, isDeleted: false, deletedAt: null } : u))
       );
@@ -751,7 +754,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                       {u.isDeleted && (
                         <div className="mt-2.5 pt-2 border-t border-red-100 flex items-center justify-between">
                           <span className="text-[11px] text-red-700">
-                            ※ 退会手続き済みユーザーです（誤操作時のデータ復旧が可能です）
+                            ※ 退会手続き済みユーザーです（復元すると元の連携アカウントで再ログイン可能になります）
                           </span>
                           <button
                             type="button"
