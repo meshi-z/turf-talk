@@ -99,8 +99,9 @@ export interface UserProgress {
   horseName: string;
   horseWeight: number; // kg
   completedToday: boolean;
-  learnedPhraseIds: string[]; // 履修済みフレーズID
+  learnedPhraseIds: string[]; // 履修済みフレーズID（累積・永久保持）
   lapCount: number; // 周回数
+  lapLearnedPhraseIds?: string[]; // 現在の周回内で消化済みのフレーズID（周回カウント管理用）
   todayPhraseIds: string[]; // 本日の調教対象フレーズID（坂路調教）
   todayWoodchipPhraseIds?: string[]; // 本日の調教対象フレーズID（ウッドチップ調教）
   completedCoursesToday?: TrainingCourse[]; // 本日完了した調教コース一覧

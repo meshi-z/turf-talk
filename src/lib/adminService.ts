@@ -311,6 +311,23 @@ function round1(val: number): number {
 }
 
 /**
+ * 現在のマスター問題総数（動的配信分を含む）に対してユーザーの実行消化率（0〜100%）を再計算する
+ * （問題追加直後でユーザーの未再訪により progressPercent が旧総数基準のままでも正確に評価するため）
+ */
+export function resolveEffectiveUserProgressPercent(
+  user: Pick<AdminUserSummary, 'learnedCount' | 'progressPercent'>,
+  totalMasterPhrases: number = INITIAL_PHRASES.length
+): number {
+  const safeTotal = Math.max(1, totalMasterPhrases);
+  if (user.learnedCount > 0) {
+    return user.learnedCount >= safeTotal
+      ? 100
+      : Math.min(99.9, round1((user.learnedCount / safeTotal) * 100));
+  }
+  return Math.min(100, Math.max(0, round1(user.progressPercent)));
+}
+
+/**
  * ユーザー一覧データから管理者ダッシュボード用の詳細統計・分布インサイトを算出する
  */
 export function calculateAdminInsights(
@@ -324,9 +341,16 @@ export function calculateAdminInsights(
   const linkedUsers = users.filter((u) => !u.isAnonymous).length;
   const ssoLinkRatePercent = totalUsers > 0 ? round1((linkedUsers / totalUsers) * 100) : 0;
 
+  const safeTotalPhrases = Math.max(1, totalMasterPhrases);
+
   const avgProgressPercent =
     totalUsers > 0
-      ? round1(users.reduce((acc, u) => acc + u.progressPercent, 0) / totalUsers)
+      ? round1(
+          users.reduce(
+            (acc, u) => acc + resolveEffectiveUserProgressPercent(u, safeTotalPhrases),
+            0
+          ) / totalUsers
+        )
       : 0;
 
   const avgStreakDays =
@@ -341,13 +365,13 @@ export function calculateAdminInsights(
     totalUsers > 0 ? round1((hallOfFameUserCount / totalUsers) * 100) : 0;
 
   // コンテンツ枯渇判定（アクティブユーザーのうち未消化フレーズが10問以下の人数）
-  const safeTotalPhrases = Math.max(1, totalMasterPhrases);
   const depletedUserCount = activeList.filter(
     (u) => safeTotalPhrases - u.learnedCount <= CONTENT_DEPLETION_THRESHOLD_REMAINING
   ).length;
-  const completedAllUserCount = activeList.filter(
-    (u) => u.learnedCount >= safeTotalPhrases || u.progressPercent >= 100
-  ).length;
+  const completedAllUserCount = activeList.filter((u) => {
+    const p = resolveEffectiveUserProgressPercent(u, safeTotalPhrases);
+    return u.learnedCount >= safeTotalPhrases || (u.learnedCount === 0 && p >= 100);
+  }).length;
   const depletionRatePercent =
     activeUsers > 0 ? round1((depletedUserCount / activeUsers) * 100) : 0;
   const needsNewContentPack = depletionRatePercent >= CONTENT_DEPLETION_ALERT_PERCENT;
@@ -362,8 +386,10 @@ export function calculateAdminInsights(
   ];
 
   for (const u of users) {
-    const p = u.progressPercent;
-    if (p >= 100 || u.learnedCount >= safeTotalPhrases) {
+    const p = resolveEffectiveUserProgressPercent(u, safeTotalPhrases);
+    const isCompletedAll =
+      u.learnedCount >= safeTotalPhrases || (u.learnedCount === 0 && p >= 100);
+    if (isCompletedAll) {
       progBuckets[4].count += 1;
     } else if (p > 75) {
       progBuckets[3].count += 1;

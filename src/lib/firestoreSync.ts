@@ -9,6 +9,7 @@ import { evaluateStreakWithCarrotRescue } from './carrotBonus.ts';
 import { MAX_WEEKLY_TRAINING_DAYS } from './conditionBonus.ts';
 import { createDefaultCareerHorse, migrateToCareerHorse } from './careerCycle.ts';
 import { validateAndSanitizeProgress } from './securityValidator.ts';
+import { getMergedPhrases } from './phraseSync.ts';
 import type { UserProgress } from '../types/index.ts';
 
 export interface CloudProgressResult {
@@ -33,6 +34,7 @@ const DEFAULT_BASE_PROGRESS: UserProgress = {
   completedToday: false,
   learnedPhraseIds: [],
   lapCount: 1,
+  lapLearnedPhraseIds: [],
   todayPhraseIds: [],
   todayWoodchipPhraseIds: [],
   completedCoursesToday: [],
@@ -85,6 +87,35 @@ export function normalizeUserProgress(
     typeof raw.lastRaceWeekMonday === 'string' ? raw.lastRaceWeekMonday : null;
   const completedWeeklyRace = isWeeklyRaceCompletedForWeek(lastRaceWeekMonday, today);
 
+  const safeLapCount = typeof raw.lapCount === 'number' && raw.lapCount >= 1 ? raw.lapCount : 1;
+  const rawLearnedIds = Array.isArray(raw.learnedPhraseIds)
+    ? raw.learnedPhraseIds.filter((id): id is string => typeof id === 'string')
+    : [];
+  const safePhrasePartners =
+    raw.phrasePartners && typeof raw.phrasePartners === 'object' ? raw.phrasePartners : {};
+
+  // 旧バグ（全問達成時に learnedPhraseIds が空リセットされていた問題）からの非破壊復元:
+  // 実在する正答実績（phrasePartners の記録キーおよび担当馬の learnedPhraseIdsInCareer）を統合して復元する
+  const uniqueRawLearnedIds = Array.from(new Set(rawLearnedIds));
+  const restoredLearnedIds =
+    safeLapCount > 1
+      ? Array.from(
+          new Set([
+            ...uniqueRawLearnedIds,
+            ...Object.keys(safePhrasePartners),
+            ...(migratedHorse.learnedPhraseIdsInCareer ?? []),
+          ])
+        )
+      : uniqueRawLearnedIds;
+
+  const restoredLapLearnedIds = Array.isArray(raw.lapLearnedPhraseIds)
+    ? Array.from(
+        new Set(raw.lapLearnedPhraseIds.filter((id): id is string => typeof id === 'string'))
+      )
+    : safeLapCount > 1 && uniqueRawLearnedIds.length >= getMergedPhrases().length
+      ? []
+      : uniqueRawLearnedIds;
+
   return validateAndSanitizeProgress({
     ...defaultProgress,
     ...raw,
@@ -93,8 +124,9 @@ export function normalizeUserProgress(
     streakDays: evalResult.streakDays,
     carrotCount: evalResult.carrotCount,
     lastCarrotUsedDate: evalResult.rescuedByCarrot ? today : raw.lastCarrotUsedDate ?? null,
-    learnedPhraseIds: Array.isArray(raw.learnedPhraseIds) ? raw.learnedPhraseIds : [],
-    lapCount: typeof raw.lapCount === 'number' ? raw.lapCount : 1,
+    learnedPhraseIds: restoredLearnedIds,
+    lapCount: safeLapCount,
+    lapLearnedPhraseIds: restoredLapLearnedIds,
     todayPhraseIds: isSameDay && Array.isArray(raw.todayPhraseIds) ? raw.todayPhraseIds : [],
     todayWoodchipPhraseIds:
       isSameDay && Array.isArray(raw.todayWoodchipPhraseIds)
@@ -112,7 +144,7 @@ export function normalizeUserProgress(
     careerHorse: migratedHorse,
     hallOfFame: Array.isArray(raw.hallOfFame) ? raw.hallOfFame : [],
     bookmarkedPhraseIds: Array.isArray(raw.bookmarkedPhraseIds) ? raw.bookmarkedPhraseIds : [],
-    phrasePartners: raw.phrasePartners && typeof raw.phrasePartners === 'object' ? raw.phrasePartners : {},
+    phrasePartners: safePhrasePartners,
   }).sanitized;
 }
 
@@ -155,20 +187,44 @@ export interface UserDocument extends UserSummaryFields {
   progressData: UserProgress;
 }
 
-const TOTAL_QUESTION_COUNT = 120; // 坂路60 + ウッドチップ60
+export interface SummaryCalcOptions {
+  totalQuestionCount?: number;
+  validPhraseIds?: ReadonlySet<string>;
+}
 
 /**
  * UserProgress から管理者検索・ソート用のサマリー数値を算出する
+ * （問題追加・クラウド動的配信時も、現在のマスター問題総数を基準に消化率を算出）
  */
-export function calculateUserSummary(progress: UserProgress): UserSummaryFields {
-  const learnedCount = Array.isArray(progress.learnedPhraseIds)
-    ? progress.learnedPhraseIds.length
-    : 0;
+export function calculateUserSummary(
+  progress: UserProgress,
+  optionsOrTotal?: number | SummaryCalcOptions
+): UserSummaryFields {
+  const uniqueLearnedIds = Array.isArray(progress.learnedPhraseIds)
+    ? Array.from(new Set(progress.learnedPhraseIds.filter((id): id is string => typeof id === 'string')))
+    : [];
 
-  const progressPercent = Math.min(
-    100,
-    Math.round((learnedCount / TOTAL_QUESTION_COUNT) * 1000) / 10
-  );
+  const validPhraseIds =
+    typeof optionsOrTotal === 'object' && optionsOrTotal !== null
+      ? optionsOrTotal.validPhraseIds
+      : undefined;
+
+  const rawTotalCount =
+    typeof optionsOrTotal === 'number'
+      ? optionsOrTotal
+      : optionsOrTotal?.totalQuestionCount ??
+        (validPhraseIds ? validPhraseIds.size : getMergedPhrases().length);
+
+  const safeTotalCount = Math.max(1, rawTotalCount);
+
+  const learnedCount = validPhraseIds
+    ? uniqueLearnedIds.filter((id) => validPhraseIds.has(id)).length
+    : uniqueLearnedIds.length;
+
+  const progressPercent =
+    learnedCount >= safeTotalCount
+      ? 100
+      : Math.min(99.9, Math.round((learnedCount / safeTotalCount) * 1000) / 10);
 
   const careerHorse = progress.careerHorse;
   const raceHistory = careerHorse?.raceHistory || [];
@@ -277,14 +333,15 @@ export function subscribeUserProgressFromFirestore(
 export async function saveUserProgressToFirestore(
   uid: string,
   progress: UserProgress,
-  userMeta?: { isAnonymous?: boolean; providerId?: string }
+  userMeta?: { isAnonymous?: boolean; providerId?: string },
+  summaryOptions?: number | SummaryCalcOptions
 ): Promise<boolean> {
   if (!isFirebaseConfigured() || !db || !uid) {
     return false;
   }
 
   try {
-    const summary = calculateUserSummary(progress);
+    const summary = calculateUserSummary(progress, summaryOptions);
     const userDocRef = doc(db, 'users', uid);
 
     const payload: Record<string, unknown> = {

@@ -64,14 +64,22 @@ export const PhraseBookScreen: FC<PhraseBookScreenProps> = ({
     [progress.bookmarkedPhraseIds]
   );
 
-  // 全体・コース別の習得進捗計算
+  // 全体・コース別の習得進捗計算（現在の有効フレーズ一覧に対して正確に集計）
   const totalCount = phrases.length;
-  const learnedTotalCount = learnedSet.size;
-  const progressPercent = Math.round((learnedTotalCount / totalCount) * 100);
+  const learnedTotalCount = useMemo(
+    () => phrases.filter((p) => learnedSet.has(p.id)).length,
+    [phrases, learnedSet]
+  );
+  const progressPercent =
+    totalCount <= 0
+      ? 0
+      : learnedTotalCount >= totalCount
+        ? 100
+        : Math.min(99, Math.round((learnedTotalCount / totalCount) * 100));
 
   const uphillTotal = useMemo(
     () => phrases.filter((p) => (p.type ?? 'phrase') === 'phrase').length,
-    []
+    [phrases]
   );
   const uphillLearned = useMemo(
     () => phrases.filter((p) => (p.type ?? 'phrase') === 'phrase' && learnedSet.has(p.id)).length,
@@ -80,7 +88,7 @@ export const PhraseBookScreen: FC<PhraseBookScreenProps> = ({
 
   const woodchipTotal = useMemo(
     () => phrases.filter((p) => p.type === 'vocabulary').length,
-    []
+    [phrases]
   );
   const woodchipLearned = useMemo(
     () => phrases.filter((p) => p.type === 'vocabulary' && learnedSet.has(p.id)).length,

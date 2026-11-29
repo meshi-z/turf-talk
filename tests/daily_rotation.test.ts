@@ -4,11 +4,12 @@ import {
   hashDateString,
   createMulberry32,
   selectDailyPhrases,
+  selectExtraTrainingPhrases,
   getPhrasesByIds,
   calculateNextProgressAfterCompletion,
   shufflePhraseOptions,
 } from '../src/lib/dailyRotation.ts';
-import { INITIAL_PHRASES } from '../src/data/phrases.ts';
+import { INITIAL_PHRASES, type PhraseItem } from '../src/data/phrases.ts';
 
 test('daily rotation: deterministic seed behavior', () => {
   const hash1 = hashDateString('2026-10-12');
@@ -116,21 +117,171 @@ test('daily rotation: option shuffling requirement (開くたびに選択肢が�
   assert.ok(orderVaried, 'Option order must vary upon shuffling');
 });
 
-test('daily rotation: progress calculation and lap increment on completion', () => {
+test('daily rotation: progress calculation preserves learnedPhraseIds at 100% and increments lap', () => {
   const currentLearned = ['p-001', 'p-002'];
   const answered = ['p-003', 'p-004', 'p-005'];
 
   const progress1 = calculateNextProgressAfterCompletion(currentLearned, 1, answered, 30);
   assert.equal(progress1.nextLapCount, 1);
   assert.deepEqual(progress1.nextLearnedIds, ['p-001', 'p-002', 'p-003', 'p-004', 'p-005']);
+  assert.deepEqual(progress1.nextLapLearnedIds, ['p-001', 'p-002', 'p-003', 'p-004', 'p-005']);
 
-  // 30問達成時の周回インクリメント
-  const almostAll = INITIAL_PHRASES.slice(0, 28).map((p) => p.id);
-  const lastTwo = [INITIAL_PHRASES[28].id, INITIAL_PHRASES[29].id];
+  // 全問達成時: 累積習得履歴（nextLearnedIds）はリセットせず100%保持し、周回数加算＆周回内消化のみリセット
+  const almostAll = INITIAL_PHRASES.slice(0, 119).map((p) => p.id);
+  const lastOne = [INITIAL_PHRASES[119].id];
 
-  const progressLap = calculateNextProgressAfterCompletion(almostAll, 1, lastTwo, 30);
+  const progressLap = calculateNextProgressAfterCompletion(
+    almostAll,
+    1,
+    lastOne,
+    INITIAL_PHRASES.length
+  );
   assert.equal(progressLap.nextLapCount, 2, 'Lap count should increment to 2');
-  assert.deepEqual(progressLap.nextLearnedIds, [], 'Learned IDs should reset for next lap');
+  assert.equal(
+    progressLap.nextLearnedIds.length,
+    INITIAL_PHRASES.length,
+    'Learned IDs must retain all 120 mastered questions (100%)'
+  );
+  assert.deepEqual(
+    progressLap.nextLapLearnedIds,
+    [],
+    'Only current-lap tracking array should reset for next lap'
+  );
+});
+
+test('daily rotation: 2nd lap rotation cycles unreviewed items and handles future added questions', () => {
+  const all120Ids = INITIAL_PHRASES.map((p) => p.id);
+  const uphillPhrases = INITIAL_PHRASES.filter((p) => p.type !== 'vocabulary');
+
+  // 2周目で坂路の58問を消化済み、残り2問のみ2周目未消化のケース
+  const lap2ReviewedUphill = uphillPhrases.slice(0, 58).map((p) => p.id);
+  const remainingTwoInLap2 = uphillPhrases.slice(58).map((p) => p.id);
+
+  const lap2Selection = selectDailyPhrases(
+    INITIAL_PHRASES,
+    all120Ids,
+    '2026-11-29',
+    3,
+    'uphill',
+    lap2ReviewedUphill
+  );
+  assert.equal(lap2Selection.isReview, true);
+  assert.equal(lap2Selection.questions.length, 3);
+  const lap2SelectedIds = lap2Selection.questions.map((q) => q.id);
+  for (const remId of remainingTwoInLap2) {
+    assert.ok(lap2SelectedIds.includes(remId), `Unreviewed item ${remId} in lap 2 should be prioritized`);
+  }
+
+  // 全120問制覇後（2周目途中: 15問消化済）に、新フレーズが2問追加されて全122問になったケース
+  const addedPhrases: PhraseItem[] = [
+    {
+      ...uphillPhrases[0],
+      id: 'phrase-cloud-121',
+      phrase: 'travelled like a dream',
+    },
+    {
+      ...uphillPhrases[1],
+      id: 'phrase-cloud-122',
+      phrase: 'bolted up',
+    },
+  ];
+  const expandedPhrases = [...INITIAL_PHRASES, ...addedPhrases];
+  const expandedMasterIds = expandedPhrases.map((p) => p.id);
+  const lap2Partial = all120Ids.slice(0, 15);
+
+  // 日替わり選出および追加トレーニングで、追加された未習得2問が最優先で出題されること
+  const afterExpansionDaily = selectDailyPhrases(
+    expandedPhrases,
+    all120Ids,
+    '2026-11-30',
+    3,
+    'uphill',
+    lap2Partial
+  );
+  assert.equal(afterExpansionDaily.isReview, false, 'Must switch back to unlearned priority when new questions arrive');
+  const dailyIds = afterExpansionDaily.questions.map((q) => q.id);
+  assert.ok(dailyIds.includes('phrase-cloud-121'));
+  assert.ok(dailyIds.includes('phrase-cloud-122'));
+
+  const afterExpansionExtra = selectExtraTrainingPhrases(
+    expandedPhrases,
+    all120Ids,
+    3,
+    'uphill',
+    lap2Partial
+  );
+  assert.equal(afterExpansionExtra.isReview, false);
+  const extraIds = afterExpansionExtra.questions.map((q) => q.id);
+  assert.ok(extraIds.includes('phrase-cloud-121'));
+  assert.ok(extraIds.includes('phrase-cloud-122'));
+
+  // 新問2問を正解して122/122問（再び100%）に到達しても、2周目の消化数は17/122問なので不当に3周目へ飛ばないこと
+  const afterAnsweringNew = calculateNextProgressAfterCompletion(
+    all120Ids,
+    2,
+    ['phrase-cloud-121', 'phrase-cloud-122'],
+    expandedPhrases.length,
+    lap2Partial,
+    expandedMasterIds
+  );
+  assert.equal(afterAnsweringNew.nextLearnedIds.length, 122, 'All 122 phrases are now mastered');
+  assert.equal(afterAnsweringNew.nextLapCount, 2, 'Lap count must stay at 2 until all 122 are completed in lap 2');
+  assert.equal(afterAnsweringNew.nextLapLearnedIds.length, 17);
+
+  // その後2周目の残り105問もすべて消化しきった時点で3周目へ進むこと
+  const remainingLap2 = expandedMasterIds.filter(
+    (id) => !afterAnsweringNew.nextLapLearnedIds.includes(id)
+  );
+  const afterFinishingLap2 = calculateNextProgressAfterCompletion(
+    afterAnsweringNew.nextLearnedIds,
+    afterAnsweringNew.nextLapCount,
+    remainingLap2,
+    expandedPhrases.length,
+    afterAnsweringNew.nextLapLearnedIds,
+    expandedMasterIds
+  );
+  assert.equal(afterFinishingLap2.nextLearnedIds.length, 122, 'Mastery stays 100% (122/122)');
+  assert.equal(afterFinishingLap2.nextLapCount, 3, 'Advances cleanly to lap 3');
+  assert.deepEqual(afterFinishingLap2.nextLapLearnedIds, []);
+});
+
+test('daily rotation: validMasterIds ignores unpublished cloud IDs when checking lap completion', () => {
+  const validMasterIds = INITIAL_PHRASES.map((p) => p.id);
+  // 有効120問のうち118問を習得済み ＋ 過去に習得して非公開化された旧クラウドID 1件（計119件）
+  const learnedWithUnpublished = [
+    ...validMasterIds.slice(0, 118),
+    'phrase-cloud-unpublished-old',
+  ];
+
+  // 119問目の有効フレーズに正解 -> 配列長自体は 120 になるが、有効120問のうち最後の1問（index 119）は未習得
+  const step1 = calculateNextProgressAfterCompletion(
+    learnedWithUnpublished,
+    1,
+    [validMasterIds[118]],
+    validMasterIds.length,
+    undefined,
+    validMasterIds
+  );
+  assert.equal(step1.nextLearnedIds.length, 120);
+  assert.equal(
+    step1.nextLapCount,
+    1,
+    'Must NOT increment lap while 1 active master phrase remains unlearned'
+  );
+  assert.equal(step1.nextLapLearnedIds.length, 120);
+
+  // 残りの有効フレーズ（index 119）に正解した時点で初めて2周目へ進むこと
+  const step2 = calculateNextProgressAfterCompletion(
+    step1.nextLearnedIds,
+    step1.nextLapCount,
+    [validMasterIds[119]],
+    validMasterIds.length,
+    step1.nextLapLearnedIds,
+    validMasterIds
+  );
+  assert.ok(step2.nextLearnedIds.includes('phrase-cloud-unpublished-old'));
+  assert.equal(step2.nextLapCount, 2, 'Should advance to lap 2 once all active phrases are mastered');
+  assert.deepEqual(step2.nextLapLearnedIds, []);
 });
 
 test('daily rotation: getPhrasesByIds retrieves exact questions for today review with options intact', () => {

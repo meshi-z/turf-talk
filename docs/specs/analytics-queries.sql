@@ -15,17 +15,26 @@
 -- アラート基準: 「未消化残り10問以下」の枯渇予備軍ユーザーがアクティブ全体の15%を超えたら新問題投入。
 -- ------------------------------------------------------------------------------
 
-WITH user_progress_summary AS (
+WITH master_count AS (
+  SELECT GREATEST(COUNT(*), 120) AS total_questions
+  FROM `turftalk_production.phrases_master`
+),
+user_progress_summary AS (
   SELECT
     document_name AS user_id,
     JSON_VALUE(data, '$.providerId') AS provider_id,
     CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) AS learned_count,
-    CAST(JSON_VALUE(data, '$.progressPercent') AS FLOAT64) AS progress_percent,
-    120 - CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) AS remaining_count,
+    LEAST(
+      100.0,
+      ROUND(CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) * 100.0 / m.total_questions, 1)
+    ) AS progress_percent,
+    m.total_questions - CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) AS remaining_count,
     TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt')) AS last_active_at,
     BOOLEAN(JSON_VALUE(data, '$.isDeleted')) AS is_deleted
   FROM
     `turftalk_production.firestore_users_raw_latest`
+  CROSS JOIN
+    master_count m
   WHERE
     -- 退会済みユーザーおよび破損レコードを除外
     (BOOLEAN(JSON_VALUE(data, '$.isDeleted')) IS FALSE OR JSON_VALUE(data, '$.isDeleted') IS NULL)

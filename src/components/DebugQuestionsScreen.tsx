@@ -17,6 +17,7 @@ import { SpeechControls } from './SpeechControls';
 
 interface DebugQuestionsScreenProps {
   onBackToHome: () => void;
+  phrases?: readonly PhraseItem[];
 }
 
 type CourseFilter = 'all' | 'phrase' | 'vocabulary';
@@ -31,6 +32,7 @@ const CATEGORY_NAMES: Record<PhraseCategory, { phrase: string; vocab: string }> 
 
 export const DebugQuestionsScreen: FC<DebugQuestionsScreenProps> = ({
   onBackToHome,
+  phrases = INITIAL_PHRASES,
 }) => {
   const [courseFilter, setCourseFilter] = useState<CourseFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
@@ -38,7 +40,7 @@ export const DebugQuestionsScreen: FC<DebugQuestionsScreenProps> = ({
 
   // フィルタリング処理
   const filteredPhrases = useMemo(() => {
-    return INITIAL_PHRASES.filter((item) => {
+    return phrases.filter((item) => {
       // 1. コース種別フィルター
       const itemType: PhraseType = item.type ?? 'phrase';
       if (courseFilter === 'phrase' && itemType !== 'phrase') return false;
@@ -63,16 +65,16 @@ export const DebugQuestionsScreen: FC<DebugQuestionsScreenProps> = ({
 
       return true;
     });
-  }, [courseFilter, categoryFilter, searchQuery]);
+  }, [phrases, courseFilter, categoryFilter, searchQuery]);
 
   // コース別件数の集計
   const uphillCount = useMemo(
-    () => INITIAL_PHRASES.filter((p) => (p.type ?? 'phrase') === 'phrase').length,
-    []
+    () => phrases.filter((p) => (p.type ?? 'phrase') === 'phrase').length,
+    [phrases]
   );
   const woodchipCount = useMemo(
-    () => INITIAL_PHRASES.filter((p) => p.type === 'vocabulary').length,
-    []
+    () => phrases.filter((p) => p.type === 'vocabulary').length,
+    [phrases]
   );
 
   return (
@@ -94,7 +96,7 @@ export const DebugQuestionsScreen: FC<DebugQuestionsScreenProps> = ({
               <span>問題・解答一覧 (デバッグ用)</span>
             </h1>
             <p className="text-[10px] text-zinc-500 font-medium">
-              全 {INITIAL_PHRASES.length} 問中 {filteredPhrases.length} 問表示
+              全 {phrases.length} 問中 {filteredPhrases.length} 問表示
             </p>
           </div>
         </div>
@@ -134,7 +136,7 @@ export const DebugQuestionsScreen: FC<DebugQuestionsScreenProps> = ({
                   : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
               }`}
             >
-              すべて ({INITIAL_PHRASES.length})
+              すべて ({phrases.length})
             </button>
             <button
               onClick={() => setCourseFilter('phrase')}

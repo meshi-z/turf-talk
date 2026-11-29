@@ -5,6 +5,7 @@ import {
   formatTimestamp,
   parseUserDocumentToAdminSummary,
   calculateAdminInsights,
+  resolveEffectiveUserProgressPercent,
   getRouteLabel,
   fetchAllUsersForAdmin,
   restoreUserAccountByAdmin,
@@ -152,6 +153,37 @@ describe('Admin insights aggregation (calculateAdminInsights & getRouteLabel)', 
     assert.equal(insights.providerDistribution.length, 3);
     assert.equal(insights.streakDistribution.length, 4);
     assert.ok(insights.routeDistribution.length >= 2);
+  });
+
+  test('accurately counts 100% mastery users and recalculates when new questions are added (Issue #158)', () => {
+    const completedUser = {
+      ...MOCK_ADMIN_USERS[0],
+      uid: 'mastered-120-user',
+      learnedCount: 120,
+      progressPercent: 100,
+    };
+
+    // 120問時点では「全問制覇」としてカウントされること
+    const insightsAt120 = calculateAdminInsights([completedUser], 120);
+    assert.equal(insightsAt120.completedAllUserCount, 1);
+    const bucket100At120 = insightsAt120.progressDistribution.find((b) => b.id === '100');
+    assert.equal(bucket100At120?.count, 1);
+
+    // 新フレーズが30問追加され全150問になった場合: 未再訪で progressPercent=100 のままでも 120/150 = 80% として再評価されること
+    assert.equal(resolveEffectiveUserProgressPercent(completedUser, 150), 80.0);
+    const insightsAt150 = calculateAdminInsights([completedUser], 150);
+    assert.equal(insightsAt150.completedAllUserCount, 0);
+    assert.equal(insightsAt150.avgProgressPercent, 80.0);
+    const bucket100At150 = insightsAt150.progressDistribution.find((b) => b.id === '100');
+    const bucket76To99At150 = insightsAt150.progressDistribution.find((b) => b.id === '76-99');
+    assert.equal(bucket100At150?.count, 0);
+    assert.equal(bucket76To99At150?.count, 1);
+
+    // 問題数が大幅に増えた場合（例: 2000問中1999問習得）も、未習得が1問残っている間は 100% に繰り上がらず 99.9% に抑えられること
+    assert.equal(
+      resolveEffectiveUserProgressPercent({ learnedCount: 1999, progressPercent: 100 }, 2000),
+      99.9
+    );
   });
 
   test('handles empty user list safely without division by zero', () => {
