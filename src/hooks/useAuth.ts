@@ -200,15 +200,37 @@ export async function refreshUnlinkedUserState(user: {
   }
 }
 
+function snapshotLocalSessionStorage(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null =
+    typeof window !== 'undefined' ? window.localStorage : null
+): () => void {
+  if (!storage) return () => {};
+  try {
+    const savedGuestUid = storage.getItem(LOCAL_GUEST_UID_KEY);
+    const savedProgress = storage.getItem(USER_PROGRESS_STORAGE_KEY);
+    return () => {
+      try {
+        if (savedGuestUid !== null) storage.setItem(LOCAL_GUEST_UID_KEY, savedGuestUid);
+        if (savedProgress !== null) storage.setItem(USER_PROGRESS_STORAGE_KEY, savedProgress);
+      } catch {
+        // ストレージ制限時は無視
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
 export interface AccountDeletionDeps {
   markDeleted?: (uid: string) => Promise<boolean>;
   restoreDeleted?: (uid: string) => Promise<boolean>;
   signOutUser?: () => Promise<void>;
   clearStorage?: () => void;
+  restoreStorage?: () => void;
 }
 
 /**
- * 退会処理（Firestore 論理削除 -> サインアウト -> ローカル消去）を順序保証・ロールバック付きで実行する。
+ * 退会処理（Firestore 論理削除 -> ローカル消去 -> サインアウト）を順序保証・ロールバック付きで実行する。
  * deleteUser を行わないため、管理者による isDeleted: false 復元後に同一アカウントで元のUIDへ再ログインできる。
  */
 export async function executeAccountDeletion(
@@ -225,21 +247,7 @@ export async function executeAccountDeletion(
     });
   const clearStorage = deps.clearStorage ?? clearLocalSessionStorage;
 
-  let marked = false;
-  try {
-    marked = await markDeleted(uid);
-  } catch (err: unknown) {
-    const error = err as AuthError;
-    return {
-      ok: false,
-      errorMessage:
-        formatAuthErrorMessage(
-          error,
-          '退会処理に失敗しました。通信環境を確認してから再度お試しください。'
-        ) ?? '退会処理に失敗しました。',
-    };
-  }
-
+  const marked = await markDeleted(uid).catch(() => false);
   if (!marked) {
     return {
       ok: false,
@@ -247,33 +255,35 @@ export async function executeAccountDeletion(
     };
   }
 
+  const restoreStorage = deps.restoreStorage ?? snapshotLocalSessionStorage();
+  clearStorage();
+
   try {
     await signOutUser();
-    clearStorage();
     return { ok: true, errorMessage: null };
   } catch (err: unknown) {
+    restoreStorage();
     await restoreDeleted(uid).catch((rollbackErr) => {
       console.warn('[useAuth] Failed to rollback soft-deleted account:', rollbackErr);
       return false;
     });
-    const error = err as AuthError;
     const errorMessage =
-      error?.code === 'auth/requires-recent-login'
-        ? 'セキュリティ保護のため、一度ログインし直してから再度退会手続きを行ってください。'
-        : formatAuthErrorMessage(error, '退会処理に失敗しました。') ?? '退会処理に失敗しました。';
+      formatAuthErrorMessage(err as AuthError, '退会処理に失敗しました。') ??
+      '退会処理に失敗しました。';
     return { ok: false, errorMessage };
   }
 }
 
 export interface DeletedAccountLoginGuardDeps {
-  fetchProgress?: (uid: string) => Promise<{ isDeleted: boolean }>;
+  fetchProgress?: (uid: string) => Promise<{ isDeleted: boolean; error?: boolean }>;
   signOutUser?: () => Promise<void>;
   clearStorage?: () => void;
+  onBeforeSignOut?: () => void;
 }
 
 /**
- * 既存UIDへのソーシャルログイン時、退会済み（isDeleted: true）であれば
- * 退会データの初期値上書きを防ぐため即座にサインアウトし、復旧案内メッセージを返す。
+ * 既存UIDへのソーシャルログイン時、退会済み（isDeleted: true）またはクラウド確認失敗（error: true）であれば
+ * 退会データの初期値上書きや未検証ログインを防ぐため即座にサインアウトし、エラーメッセージを返す。
  */
 export async function guardAgainstDeletedAccountLogin(
   uid: string,
@@ -288,13 +298,16 @@ export async function guardAgainstDeletedAccountLogin(
   const clearStorage = deps.clearStorage ?? clearLocalSessionStorage;
 
   const cloudState = await fetchProgress(uid);
-  if (!cloudState.isDeleted) {
+  if (!cloudState.error && !cloudState.isDeleted) {
     return null;
   }
 
+  deps.onBeforeSignOut?.();
   clearStorage();
   await signOutUser();
-  return DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE;
+  return cloudState.error
+    ? '通信エラーが発生しました。ネットワーク接続を確認してから再度お試しください。'
+    : DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE;
 }
 
 export function useAuth() {
@@ -303,6 +316,8 @@ export function useAuth() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const hadSignedInUserRef = useRef<boolean>(false);
+  const isVerifyingSocialLoginRef = useRef<boolean>(false);
+  const isDeletingAccountRef = useRef<boolean>(false);
 
   useEffect(() => {
     // Firebase 未設定（ローカル開発・未登録状態）の場合はオフラインゲストとして安全に起動
@@ -325,6 +340,9 @@ export function useAuth() {
 
     const unsubscribe = onAuthStateChanged(currentAuth, async (firebaseUser) => {
       if (firebaseUser) {
+        if (isVerifyingSocialLoginRef.current) {
+          return;
+        }
         hadSignedInUserRef.current = true;
         setRawFirebaseUser(firebaseUser);
         setUser(mapFirebaseUser(firebaseUser));
@@ -367,11 +385,18 @@ export function useAuth() {
 
   const completeExistingUserLogin = useCallback(async (signedInUser: User): Promise<boolean> => {
     setIsLoading(true);
-    const deletedError = await guardAgainstDeletedAccountLogin(signedInUser.uid);
+    const deletedError = await guardAgainstDeletedAccountLogin(signedInUser.uid, {
+      onBeforeSignOut: () => {
+        isVerifyingSocialLoginRef.current = false;
+        hadSignedInUserRef.current = true;
+      },
+    });
     if (deletedError) {
       setAuthError(deletedError);
       return false;
     }
+    isVerifyingSocialLoginRef.current = false;
+    hadSignedInUserRef.current = true;
     const mapped = mapFirebaseUser(signedInUser);
     setRawFirebaseUser(signedInUser);
     setUser(mapped);
@@ -408,6 +433,7 @@ export function useAuth() {
         });
       } else {
         // 通常の新規ログインまたは再ログイン
+        isVerifyingSocialLoginRef.current = true;
         const result = await signInWithPopup(auth, provider);
         await completeExistingUserLogin(result.user);
       }
@@ -419,6 +445,7 @@ export function useAuth() {
         const credential = extractCredentialFromAuthError(error, 'google.com');
         if (credential) {
           try {
+            isVerifyingSocialLoginRef.current = true;
             const result = await signInWithCredential(auth, credential);
             await completeExistingUserLogin(result.user);
           } catch (fallbackErr: unknown) {
@@ -432,6 +459,7 @@ export function useAuth() {
         setAuthError(formatAuthErrorMessage(error, 'Googleログインに失敗しました。'));
       }
     } finally {
+      isVerifyingSocialLoginRef.current = false;
       if (auth.currentUser !== null) {
         setIsLoading(false);
       }
@@ -463,6 +491,7 @@ export function useAuth() {
           providerId: mapped.providerId,
         });
       } else {
+        isVerifyingSocialLoginRef.current = true;
         const result = await signInWithPopup(auth, provider);
         await completeExistingUserLogin(result.user);
       }
@@ -473,6 +502,7 @@ export function useAuth() {
         const credential = extractCredentialFromAuthError(error, 'twitter.com');
         if (credential) {
           try {
+            isVerifyingSocialLoginRef.current = true;
             const result = await signInWithCredential(auth, credential);
             await completeExistingUserLogin(result.user);
           } catch (fallbackErr: unknown) {
@@ -486,6 +516,7 @@ export function useAuth() {
         setAuthError(formatAuthErrorMessage(error, 'X (Twitter) ログインに失敗しました。'));
       }
     } finally {
+      isVerifyingSocialLoginRef.current = false;
       if (auth.currentUser !== null) {
         setIsLoading(false);
       }
@@ -568,6 +599,24 @@ export function useAuth() {
   }, []);
 
   /**
+   * 別端末での退会やリロード後にクラウド上で isDeleted: true が検知された際、強制サインアウトさせる
+   */
+  const forceSignOutDeletedAccount = useCallback(async (): Promise<void> => {
+    if (!auth || isDeletingAccountRef.current || isVerifyingSocialLoginRef.current) return;
+    setAuthError(DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE);
+    setIsLoading(true);
+    clearLocalSessionStorage();
+    try {
+      await signOut(auth);
+      if (auth.currentUser !== null) {
+        setIsLoading(false);
+      }
+    } catch {
+      setIsLoading(false);
+    }
+  }, []);
+
+  /**
    * 退会処理（論理削除＋サインアウト）
    */
   const deleteAccount = useCallback(async (): Promise<void> => {
@@ -575,14 +624,19 @@ export function useAuth() {
     setAuthError(null);
 
     if (rawFirebaseUser) {
-      const outcome = await executeAccountDeletion(rawFirebaseUser.uid);
-      if (!outcome.ok) {
-        setAuthError(outcome.errorMessage);
-        setIsLoading(false);
-        return;
-      }
-      if (!auth || auth.currentUser !== null) {
-        setIsLoading(false);
+      isDeletingAccountRef.current = true;
+      try {
+        const outcome = await executeAccountDeletion(rawFirebaseUser.uid);
+        if (!outcome.ok) {
+          setAuthError(outcome.errorMessage);
+          setIsLoading(false);
+          return;
+        }
+        if (!auth || auth.currentUser !== null) {
+          setIsLoading(false);
+        }
+      } finally {
+        isDeletingAccountRef.current = false;
       }
     } else {
       clearLocalSessionStorage();
@@ -609,6 +663,7 @@ export function useAuth() {
     unlinkAccount,
     signOut: handleSignOut,
     deleteAccount,
+    forceSignOutDeletedAccount,
     clearError: () => setAuthError(null),
   };
 }

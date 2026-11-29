@@ -16,6 +16,7 @@ export interface CloudProgressResult {
   progress: UserProgress | null;
   isDeleted: boolean;
   exists?: boolean;
+  error?: boolean;
 }
 
 export interface CloudSaveGuardParams {
@@ -310,7 +311,7 @@ export async function fetchUserProgressFromFirestore(
     return { progress: data.progressData || null, isDeleted: false, exists: true };
   } catch (error) {
     console.warn('[firestoreSync] Failed to fetch user progress:', error);
-    return { progress: null, isDeleted: false };
+    return { progress: null, isDeleted: false, error: true };
   }
 }
 

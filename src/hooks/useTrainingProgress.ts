@@ -84,7 +84,8 @@ function buildSummaryOptions(
 
 export function useTrainingProgress(
   userId?: string | null,
-  activePhrases?: readonly { id: string }[]
+  activePhrases?: readonly { id: string }[],
+  onAccountDeleted?: () => void
 ) {
   const [ownerUserId, setOwnerUserId] = useState<string | null>(userId ?? null);
   const [progress, setProgress] = useState<UserProgress>(() => {
@@ -124,8 +125,10 @@ export function useTrainingProgress(
   const isAccountDeletedRef = useRef<boolean>(false);
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
+  const onAccountDeletedRef = useRef<(() => void) | undefined>(onAccountDeleted);
   latestProgressRef.current = progress;
   activePhrasesRef.current = activePhrases;
+  onAccountDeletedRef.current = onAccountDeleted;
 
   // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
   useEffect(() => {
@@ -149,9 +152,13 @@ export function useTrainingProgress(
       if (!isMounted) return;
 
       if (result.isDeleted) {
+        const wasAlreadyDeleted = isAccountDeletedRef.current;
         isAccountDeletedRef.current = true;
         syncedUserIdRef.current = userId;
         lastSyncedSerializedRef.current = JSON.stringify(latestProgressRef.current);
+        if (!wasAlreadyDeleted) {
+          onAccountDeletedRef.current?.();
+        }
         return;
       }
 

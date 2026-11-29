@@ -340,7 +340,7 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
     );
   });
 
-  test('executeAccountDeletion marks Firestore soft-deleted, signs out without deleteUser, and clears storage in order (#160)', async () => {
+  test('executeAccountDeletion marks Firestore soft-deleted, clears storage before sign-out without deleteUser (#160)', async () => {
     const steps: string[] = [];
     const outcome = await executeAccountDeletion('uid_owner_160', {
       markDeleted: async (uid) => {
@@ -357,10 +357,13 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
       clearStorage: () => {
         steps.push('clearStorage');
       },
+      restoreStorage: () => {
+        steps.push('restoreStorage');
+      },
     });
 
     assert.deepStrictEqual(outcome, { ok: true, errorMessage: null });
-    assert.deepStrictEqual(steps, ['markDeleted:uid_owner_160', 'signOut', 'clearStorage']);
+    assert.deepStrictEqual(steps, ['markDeleted:uid_owner_160', 'clearStorage', 'signOut']);
 
     const source = fs.readFileSync(new URL('../src/hooks/useAuth.ts', import.meta.url), 'utf-8');
     assert.strictEqual(
@@ -394,7 +397,7 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
     assert.deepStrictEqual(steps, ['markDeleted:false']);
   });
 
-  test('executeAccountDeletion rolls back Firestore soft-delete on auth/requires-recent-login or sign-out failure (#160)', async () => {
+  test('executeAccountDeletion rolls back local storage and Firestore soft-delete on auth/requires-recent-login or sign-out failure (#160)', async () => {
     const steps: string[] = [];
     const outcome = await executeAccountDeletion('uid_owner_160', {
       markDeleted: async (uid) => {
@@ -412,24 +415,30 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
       clearStorage: () => {
         steps.push('clearStorage');
       },
+      restoreStorage: () => {
+        steps.push('restoreStorage');
+      },
     });
 
     assert.strictEqual(outcome.ok, false);
     assert.strictEqual(
       outcome.errorMessage,
-      'セキュリティ保護のため、一度ログインし直してから再度退会手続きを行ってください。'
+      'セキュリティ保護のため、一度ログインし直してから再度お試しください。'
     );
     assert.deepStrictEqual(steps, [
       'markDeleted:uid_owner_160',
+      'clearStorage',
       'signOut:throw',
+      'restoreStorage',
       'restoreDeleted:uid_owner_160',
     ]);
   });
 
-  test('guardAgainstDeletedAccountLogin blocks login while isDeleted is true and allows login once restored by admin (#160)', async () => {
+  test('guardAgainstDeletedAccountLogin blocks deleted or unverified error logins and allows restored accounts (#160)', async () => {
     const blockedSteps: string[] = [];
     const blockedMessage = await guardAgainstDeletedAccountLogin('uid_restorable_160', {
       fetchProgress: async () => ({ isDeleted: true }),
+      onBeforeSignOut: () => blockedSteps.push('onBeforeSignOut'),
       clearStorage: () => blockedSteps.push('clearStorage'),
       signOutUser: async () => {
         blockedSteps.push('signOut');
@@ -437,12 +446,27 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
     });
 
     assert.strictEqual(blockedMessage, DELETED_ACCOUNT_LOGIN_ERROR_MESSAGE);
-    assert.deepStrictEqual(blockedSteps, ['clearStorage', 'signOut']);
+    assert.deepStrictEqual(blockedSteps, ['onBeforeSignOut', 'clearStorage', 'signOut']);
+
+    // 通信障害等でクラウド確認に失敗した（error: true）場合もすり抜けさせずサインアウトすること
+    const errorSteps: string[] = [];
+    const errorMessage = await guardAgainstDeletedAccountLogin('uid_restorable_160', {
+      fetchProgress: async () => ({ isDeleted: false, error: true }),
+      onBeforeSignOut: () => errorSteps.push('onBeforeSignOut'),
+      clearStorage: () => errorSteps.push('clearStorage'),
+      signOutUser: async () => {
+        errorSteps.push('signOut');
+      },
+    });
+
+    assert.ok(errorMessage?.includes('通信エラーが発生しました'));
+    assert.deepStrictEqual(errorSteps, ['onBeforeSignOut', 'clearStorage', 'signOut']);
 
     // 管理者が isDeleted: false に復元した後は、同一UIDへの再ログインがそのまま許可されること
     const restoredSteps: string[] = [];
     const restoredMessage = await guardAgainstDeletedAccountLogin('uid_restorable_160', {
       fetchProgress: async () => ({ isDeleted: false }),
+      onBeforeSignOut: () => restoredSteps.push('onBeforeSignOut'),
       clearStorage: () => restoredSteps.push('clearStorage'),
       signOutUser: async () => {
         restoredSteps.push('signOut');
