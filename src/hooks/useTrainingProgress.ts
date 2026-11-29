@@ -52,36 +52,12 @@ import {
   subscribeUserProgressFromFirestore,
   normalizeUserProgress,
   shouldSkipCloudSave,
+  createInitialUserProgress,
+  shouldResetProgressForUserSwitch,
+  USER_PROGRESS_STORAGE_KEY,
   type CloudProgressResult,
   type SummaryCalcOptions,
 } from '../lib/firestoreSync.ts';
-
-const STORAGE_KEY = 'turftalk_user_progress_v1';
-
-const DEFAULT_PROGRESS: UserProgress = {
-  lastTrainingDate: null,
-  streakDays: 0, // 新規利用時の初期値0日
-  condition: 'heavy',
-  horseName: 'ターフスター',
-  horseWeight: 500,
-  completedToday: false,
-  learnedPhraseIds: [],
-  lapCount: 1,
-  lapLearnedPhraseIds: [],
-  todayPhraseIds: [],
-  todayWoodchipPhraseIds: [],
-  completedCoursesToday: [],
-  weekdayTrainingDays: 0, // 新規利用時の初期値0日（太め残り）
-  carrotCount: 1, // 初期所持数1個（お試し・安心設計）
-  lastCarrotUsedDate: null,
-  currentWeekMonday: null,
-  lastRaceWeekMonday: null,
-  hasCompletedWeeklyRace: false,
-  careerHorse: createDefaultCareerHorse(),
-  hallOfFame: [],
-  bookmarkedPhraseIds: [],
-  phrasePartners: {},
-};
 
 // 曜日連動の調教日数シミュレーション用テーブル（月: 0日, 火: 1日, 水: 2日, 木: 3日, 金: 4日, 土: 5日, 日: 5日）
 const SIMULATED_WEEKDAY_DAYS_BY_DAY: Record<DayOfWeek, number> = {
@@ -110,20 +86,18 @@ export function useTrainingProgress(
   userId?: string | null,
   activePhrases?: readonly { id: string }[]
 ) {
+  const [ownerUserId, setOwnerUserId] = useState<string | null>(userId ?? null);
   const [progress, setProgress] = useState<UserProgress>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(USER_PROGRESS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        return normalizeUserProgress(parsed, DEFAULT_PROGRESS);
+        return normalizeUserProgress(parsed);
       }
     } catch {
       // LocalStorage読み取り失敗時のフォールバック
     }
-    return {
-      ...DEFAULT_PROGRESS,
-      currentWeekMonday: getLogicalWeekMonday(getLogicalDateString()),
-    };
+    return createInitialUserProgress();
   });
 
   const [debugDayOfWeek, setDebugDayOfWeek] = useState<DayOfWeek | null>(null);
@@ -132,10 +106,24 @@ export function useTrainingProgress(
   const [debugCareerWeek, setDebugCareerWeek] = useState<CareerWeek | null>(null);
   const [debugRaceCompleted, setDebugRaceCompleted] = useState<boolean | null>(null);
 
+  // ログアウト（null遷移）または別UIDへ切り替わった際は、通信完了や描画より前にメモリ状態を即時初期化する
+  if (shouldResetProgressForUserSwitch(ownerUserId, userId)) {
+    setOwnerUserId(userId ?? null);
+    setProgress(createInitialUserProgress());
+    setDebugDayOfWeek(null);
+    setDebugWeekdayDays(null);
+    setDebugCarrotCount(null);
+    setDebugCareerWeek(null);
+    setDebugRaceCompleted(null);
+  } else if (ownerUserId === null && userId) {
+    setOwnerUserId(userId);
+  }
+
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
+  latestProgressRef.current = progress;
   activePhrasesRef.current = activePhrases;
 
   // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
@@ -144,6 +132,11 @@ export function useTrainingProgress(
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
       return;
+    }
+
+    if (syncedUserIdRef.current !== userId) {
+      syncedUserIdRef.current = null;
+      lastSyncedSerializedRef.current = null;
     }
 
     let isMounted = true;
@@ -159,7 +152,7 @@ export function useTrainingProgress(
       }
 
       if (result.progress) {
-        const normalizedCloud = normalizeUserProgress(result.progress, DEFAULT_PROGRESS);
+        const normalizedCloud = normalizeUserProgress(result.progress);
         const serializedCloud = JSON.stringify(normalizedCloud);
         lastSyncedSerializedRef.current = serializedCloud;
         syncedUserIdRef.current = userId;
@@ -246,15 +239,17 @@ export function useTrainingProgress(
   }, [userId]);
 
   useEffect(() => {
+    if (!userId || ownerUserId !== userId) {
+      return;
+    }
     latestProgressRef.current = progress;
     const serialized = JSON.stringify(progress);
     try {
-      localStorage.setItem(STORAGE_KEY, serialized);
+      localStorage.setItem(USER_PROGRESS_STORAGE_KEY, serialized);
     } catch {
       // 保存エラーは無視
     }
     if (
-      !userId ||
       shouldSkipCloudSave({
         userId,
         syncedUserId: syncedUserIdRef.current,
@@ -273,7 +268,7 @@ export function useTrainingProgress(
     ).catch((err) => {
       console.warn('[useTrainingProgress] Background cloud sync failed:', err);
     });
-  }, [progress, userId]);
+  }, [progress, userId, ownerUserId]);
 
   const actualTodayStr = getLogicalDateString();
   const currentMonday = getLogicalWeekMonday(actualTodayStr);
@@ -636,33 +631,14 @@ export function useTrainingProgress(
 
   const resetProgressForDemo = () => {
     const today = getLogicalDateString();
-    const initialColor = rollHorseCoatColor();
-    const initialName = generateRandomHorseName();
     const freshHorse = createDefaultCareerHorse({
-      name: initialName,
-      color: initialColor,
+      name: generateRandomHorseName(),
+      color: rollHorseCoatColor(),
     });
     setProgress({
-      ...DEFAULT_PROGRESS,
+      ...createInitialUserProgress(today),
       horseName: freshHorse.name,
-      horseWeight: 500,
-      condition: 'heavy',
-      lastTrainingDate: null,
-      completedToday: false,
-      learnedPhraseIds: [],
-      lapCount: 1,
-      lapLearnedPhraseIds: [],
-      todayPhraseIds: [],
-      todayWoodchipPhraseIds: [],
-      completedCoursesToday: [],
-      weekdayTrainingDays: 0,
-      currentWeekMonday: getLogicalWeekMonday(today),
-      lastRaceWeekMonday: null,
-      hasCompletedWeeklyRace: false,
       careerHorse: freshHorse,
-      hallOfFame: [],
-      bookmarkedPhraseIds: [],
-      phrasePartners: {},
     });
     setDebugDayOfWeek(null);
     setDebugWeekdayDays(null);

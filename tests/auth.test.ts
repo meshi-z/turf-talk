@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import type { AuthError, OAuthCredential } from 'firebase/auth';
 import { isFirebaseConfigured } from '../src/lib/firebase.ts';
+import { USER_PROGRESS_STORAGE_KEY } from '../src/lib/firestoreSync.ts';
 import {
+  LOCAL_GUEST_UID_KEY,
+  clearLocalSessionStorage,
   isUnlinkedOrAnonymousUser,
   mapFirebaseUser,
   createGoogleAuthProvider,
@@ -278,6 +281,59 @@ describe('User authentication model & guest fallback (useAuth.ts)', () => {
     assert.ok(
       source.includes('await refreshUnlinkedUserState(updatedUser)'),
       'unlinkAccount should refresh user state and token after unlink'
+    );
+  });
+
+  test('clearLocalSessionStorage purges progress and local guest UID on sign-out while preserving app preferences (#159)', () => {
+    const store: Record<string, string> = {
+      [LOCAL_GUEST_UID_KEY]: 'guest_old_abc123',
+      [USER_PROGRESS_STORAGE_KEY]: JSON.stringify({
+        streakDays: 14,
+        horseName: 'アカウントAの愛馬',
+        hallOfFame: [{ id: 'hof_1' }],
+      }),
+      turftalk_sound_muted: 'true',
+    };
+
+    const mockStorage = {
+      removeItem(key: string) {
+        delete store[key];
+      },
+    };
+
+    clearLocalSessionStorage(mockStorage);
+
+    assert.strictEqual(store[LOCAL_GUEST_UID_KEY], undefined, 'Local guest UID must be removed');
+    assert.strictEqual(store[USER_PROGRESS_STORAGE_KEY], undefined, 'User progress cache must be removed');
+    assert.strictEqual(store.turftalk_sound_muted, 'true', 'Unrelated UI preferences should remain intact');
+
+    // null や例外発生時もクラッシュしないこと
+    assert.doesNotThrow(() => clearLocalSessionStorage(null));
+    assert.doesNotThrow(() =>
+      clearLocalSessionStorage({
+        removeItem() {
+          throw new Error('Quota / security error');
+        },
+      })
+    );
+  });
+
+  test('handleSignOut and deleteAccount delegate anonymous re-login to onAuthStateChanged(null) after immediate session clear (#159)', () => {
+    const source = fs.readFileSync(new URL('../src/hooks/useAuth.ts', import.meta.url), 'utf-8');
+    const signOutBlockMatch = source.match(/const handleSignOut = useCallback\([\s\S]*?\}, \[\]\);/);
+    assert.ok(signOutBlockMatch, 'handleSignOut block should exist in useAuth.ts');
+    const signOutBlock = signOutBlockMatch[0];
+    assert.ok(
+      signOutBlock.indexOf('clearLocalSessionStorage()') < signOutBlock.indexOf('await signOut(auth)'),
+      'clearLocalSessionStorage() must run before await signOut(auth)'
+    );
+
+    // signInAnonymously は onAuthStateChanged 内の1箇所のみで呼ばれ、deleteAccount で二重実行されないこと
+    const anonymousSignInMatches = source.match(/signInAnonymously\(/g) ?? [];
+    assert.strictEqual(
+      anonymousSignInMatches.length,
+      1,
+      'signInAnonymously should only be invoked once inside onAuthStateChanged(null)'
     );
   });
 });

@@ -10,6 +10,8 @@ import {
   updateUserAuthMetaInFirestore,
   normalizeUserProgress,
   shouldSkipCloudSave,
+  createInitialUserProgress,
+  shouldResetProgressForUserSwitch,
 } from '../src/lib/firestoreSync.ts';
 import type { UserProgress } from '../src/types/index.ts';
 
@@ -327,5 +329,59 @@ describe('Multi-device sync guard & cloud normalization (Issue #137)', () => {
     assert.strictEqual(normalizedFull.lapCount, 2);
     assert.strictEqual(normalizedFull.learnedPhraseIds.length, 120);
     assert.deepStrictEqual(normalizedFull.lapLearnedPhraseIds, []);
+  });
+});
+
+describe('Logout & account switch data isolation (Issue #159)', () => {
+  test('shouldResetProgressForUserSwitch handles initial boot, same-UID link/unlink, null sign-out transition, and direct UID switch', () => {
+    // 1. 初回ロード（未確定 -> 未確定 / 初回UID）ではローカル状態を消去しない
+    assert.strictEqual(shouldResetProgressForUserSwitch(null, null), false);
+    assert.strictEqual(shouldResetProgressForUserSwitch(null, undefined), false);
+    assert.strictEqual(shouldResetProgressForUserSwitch(null, 'uid_account_a'), false);
+    assert.strictEqual(shouldResetProgressForUserSwitch(undefined, 'uid_account_a'), false);
+
+    // 2. 匿名ゲストからのアカウント昇格（linkWithPopup）や連携解除（unlink）は同一UIDのため維持
+    assert.strictEqual(shouldResetProgressForUserSwitch('uid_same_guest', 'uid_same_guest'), false);
+
+    // 3. ログアウト・退会直後の未ログイン遷移（uid_account_a -> null/undefined）は通信完了を待たず即時リセット
+    assert.strictEqual(shouldResetProgressForUserSwitch('uid_account_a', null), true);
+    assert.strictEqual(shouldResetProgressForUserSwitch('uid_account_a', undefined), true);
+    // リセット後に ownerUserId が null へ戻った状態で新規匿名UIDが到着した際は、初期化済みデータをそのまま採用
+    assert.strictEqual(shouldResetProgressForUserSwitch(null, 'uid_new_anon'), false);
+
+    // 4. 直接別UIDへ遷移した場合（バッチ更新や signInWithCredential による別アカウント切り替え）も即時リセット
+    assert.strictEqual(shouldResetProgressForUserSwitch('uid_account_a', 'uid_new_anon'), true);
+    assert.strictEqual(shouldResetProgressForUserSwitch('uid_guest_temp', 'uid_account_b'), true);
+  });
+
+  test('createInitialUserProgress generates isolated clean state so previous user data never leaks to new guest cloud doc', () => {
+    const freshA = createInitialUserProgress('2026-11-29');
+    const freshB = createInitialUserProgress('2026-11-29');
+
+    assert.strictEqual(freshA.streakDays, 0);
+    assert.strictEqual(freshA.completedToday, false);
+    assert.strictEqual(freshA.weekdayTrainingDays, 0);
+    assert.strictEqual(freshA.carrotCount, 1);
+    assert.strictEqual(freshA.currentWeekMonday, '2026-11-23');
+    assert.strictEqual(freshA.careerHorse.generation, 1);
+    assert.strictEqual(freshA.careerHorse.hasTrained, false);
+    assert.deepStrictEqual(freshA.learnedPhraseIds, []);
+    assert.deepStrictEqual(freshA.hallOfFame, []);
+    assert.deepStrictEqual(freshA.bookmarkedPhraseIds, []);
+    assert.deepStrictEqual(freshA.phrasePartners, {});
+
+    // 参照が独立していること（ミューテーションによる汚染防止）
+    freshA.learnedPhraseIds.push('p1');
+    freshA.careerHorse.learnedPhraseIdsInCareer.push('p1');
+    assert.deepStrictEqual(freshB.learnedPhraseIds, []);
+    assert.deepStrictEqual(freshB.careerHorse.learnedPhraseIdsInCareer, []);
+
+    // 新規匿名UIDへ初期クラウド保存されるサマリーが完全に初期値（0問・0勝・殿堂0頭）であること
+    const summary = calculateUserSummary(freshB);
+    assert.strictEqual(summary.learnedCount, 0);
+    assert.strictEqual(summary.progressPercent, 0);
+    assert.strictEqual(summary.streakDays, 0);
+    assert.strictEqual(summary.totalRaceWins, 0);
+    assert.strictEqual(summary.totalHallOfFameCount, 0);
   });
 });

@@ -75,6 +75,10 @@ flowchart TD
 - `unlink` 完了直後に `reload()` および `getIdToken(true)` を実行してクライアント側のプロバイダ状態とトークンを最新化し、Google プロバイダには `prompt: 'select_account'` を指定することで、解除直後に同一アカウントで再連携した際のセッション競合を防止する。
 - 解除後は再度任意のタイミング・任意のプロバイダ（Google / X）を選択して `linkWithPopup` による再連携が可能。
 
+### 2.5 ログアウトと別アカウント切り替え時のデータ分離（Sign Out & Account Switch）
+- 連携済みユーザーが「ログアウト（別アカウントでログイン）」または退会を実行した際は、`onAuthStateChanged(null)` を含む未ログイン遷移の先頭で即座にローカルの進捗キャッシュ（`turftalk_user_progress_v1`）およびローカルゲストUID（`turftalk_local_guest_uid_v1`）を消去し、匿名再ログイン完了までロード状態を維持する。
+- クライアント側（`useTrainingProgress` および `App`）では、確定済みの `uid` から未ログイン（`null`）または別の `uid` へ切り替わった際（ログアウト・退会直後や、`signInWithCredential` による別アカウントへの切り替え時）、通信完了・描画・Firestore 購読・LocalStorage 保存より先にメモリ上の進捗状態および進行中クイズ/レース状態を初期状態へリセットする。これにより、前のユーザーのデータが画面に残留したり新規ゲストや別アカウントの Firestore ドキュメントへ混入・複製されたりすることを防止する（同一 `uid` を維持する `linkWithPopup` / `unlink` 時はリセットしない）。
+
 ---
 
 ## 3. データベース設計 (Cloud Firestore Schema)

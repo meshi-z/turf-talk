@@ -17,6 +17,7 @@ import { AuthModal } from './components/AuthModal';
 import { useAuth } from './hooks/useAuth';
 import { usePhrases } from './hooks/usePhrases';
 import { useTrainingProgress } from './hooks/useTrainingProgress';
+import { shouldResetProgressForUserSwitch } from './lib/firestoreSync';
 import type { PhraseItem } from './data/phrases';
 import type { TrainingCourse } from './types';
 import type { LegalTabId } from './lib/legalContent';
@@ -216,6 +217,25 @@ export function App() {
     progress.careerHorse.routeId,
     progress.careerHorse.currentWeek
   );
+
+  // ログアウト・退会・別アカウント切り替え（signInWithCredential）時は進行中セッションと画面をホームへリセットする
+  const [activeAppUserId, setActiveAppUserId] = useState<string | null>(user?.uid ?? null);
+  if (shouldResetProgressForUserSwitch(activeAppUserId, user?.uid)) {
+    setActiveAppUserId(user?.uid ?? null);
+    setCurrentScreen('home');
+    setCurrentQuestionIndex(0);
+    setScore(0);
+    setAnsweredHistory([]);
+    setRaceQuestions([]);
+    setRaceCurrentIndex(0);
+    setRaceScore(0);
+    setRaceAnsweredHistory([]);
+    setRaceRemainingReserves(0);
+    setRaceCarrotReward(0);
+    setLastCareerAdvance(null);
+  } else if (activeAppUserId === null && user?.uid) {
+    setActiveAppUserId(user.uid);
+  }
 
   const handleStartRace = () => {
     if (progress.hasCompletedWeeklyRace) return;

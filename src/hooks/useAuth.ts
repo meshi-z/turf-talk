@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   signInAnonymously,
   onAuthStateChanged,
@@ -18,6 +18,7 @@ import { auth, isFirebaseConfigured } from '../lib/firebase.ts';
 import {
   markAccountDeletedInFirestore,
   updateUserAuthMetaInFirestore,
+  USER_PROGRESS_STORAGE_KEY,
 } from '../lib/firestoreSync.ts';
 
 export type AuthProviderType = 'anonymous' | 'google.com' | 'twitter.com' | 'offline';
@@ -45,7 +46,23 @@ export interface FirebaseUserLike {
   }>;
 }
 
-const LOCAL_GUEST_UID_KEY = 'turftalk_local_guest_uid_v1';
+export const LOCAL_GUEST_UID_KEY = 'turftalk_local_guest_uid_v1';
+
+/**
+ * ログアウト・退会時にローカルストレージの進捗キャッシュおよびゲストUIDを削除する
+ */
+export function clearLocalSessionStorage(
+  storage: Pick<Storage, 'removeItem'> | null =
+    typeof window !== 'undefined' ? window.localStorage : null
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(LOCAL_GUEST_UID_KEY);
+    storage.removeItem(USER_PROGRESS_STORAGE_KEY);
+  } catch {
+    // プライベートブラウジング等のストレージ制限時は無視
+  }
+}
 
 function getOrCreateLocalGuestUid(): string {
   if (typeof window === 'undefined') return 'mock-guest-uid';
@@ -184,11 +201,13 @@ export function useAuth() {
   const [rawFirebaseUser, setRawFirebaseUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const hadSignedInUserRef = useRef<boolean>(false);
 
   useEffect(() => {
     // Firebase 未設定（ローカル開発・未登録状態）の場合はオフラインゲストとして安全に起動
     if (!isFirebaseConfigured() || !auth) {
       const localUid = getOrCreateLocalGuestUid();
+      hadSignedInUserRef.current = true;
       setUser({
         uid: localUid,
         isAnonymous: true,
@@ -205,18 +224,29 @@ export function useAuth() {
 
     const unsubscribe = onAuthStateChanged(currentAuth, async (firebaseUser) => {
       if (firebaseUser) {
+        hadSignedInUserRef.current = true;
         setRawFirebaseUser(firebaseUser);
         setUser(mapFirebaseUser(firebaseUser));
         setIsLoading(false);
       } else {
+        // ログアウト・退会による未ログイン遷移時は、通信完了を待たず即座に前ユーザー表示とキャッシュを消去する
+        if (hadSignedInUserRef.current) {
+          clearLocalSessionStorage();
+        }
+        setIsLoading(true);
+        setRawFirebaseUser(null);
+        setUser(null);
+
         // 未ログイン時は自動的に匿名ユーザーとしてサインイン（参入障壁ゼロ）
         try {
           const cred = await signInAnonymously(currentAuth);
+          hadSignedInUserRef.current = true;
           setRawFirebaseUser(cred.user);
           setUser(mapFirebaseUser(cred.user));
         } catch (error) {
           console.warn('[useAuth] Anonymous sign-in failed, falling back to local guest:', error);
           const localUid = getOrCreateLocalGuestUid();
+          hadSignedInUserRef.current = true;
           setUser({
             uid: localUid,
             isAnonymous: true,
@@ -421,17 +451,20 @@ export function useAuth() {
   /**
    * ログアウト
    */
-  const handleSignOut = useCallback(async () => {
+  const handleSignOut = useCallback(async (): Promise<void> => {
     if (!auth) return;
     setIsLoading(true);
     setAuthError(null);
     try {
+      clearLocalSessionStorage();
       await signOut(auth);
-      // ログアウト後は自動的に新規の匿名ユーザーに切り替わる
+      // onAuthStateChanged(null) 側で新規匿名ゲスト発行完了後に isLoading を解除する
+      if (auth.currentUser !== null) {
+        setIsLoading(false);
+      }
     } catch (err: unknown) {
       const error = err as AuthError;
       setAuthError(error.message || 'ログアウトに失敗しました。');
-    } finally {
       setIsLoading(false);
     }
   }, []);
@@ -439,28 +472,20 @@ export function useAuth() {
   /**
    * アカウント削除・退会処理
    */
-  const deleteAccount = useCallback(async () => {
+  const deleteAccount = useCallback(async (): Promise<void> => {
     setIsLoading(true);
     setAuthError(null);
 
     try {
       if (rawFirebaseUser) {
-        // Firestore 側を論理削除（Soft Delete）として記録
+        // Firestore 側を論理削除（Soft Delete）として記録し、Auth 削除完了後は onAuthStateChanged(null) に新規ゲスト発行を委譲
         await markAccountDeletedInFirestore(rawFirebaseUser.uid);
         await deleteUser(rawFirebaseUser);
-      }
-      // ローカルの全進捗・セッションデータを初期化
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem(LOCAL_GUEST_UID_KEY);
-        localStorage.removeItem('turftalk_user_progress_v1');
-      }
-
-      // 退会後は自動的に新しいゲストとして再初期化
-      if (auth && isFirebaseConfigured()) {
-        const cred = await signInAnonymously(auth);
-        setRawFirebaseUser(cred.user);
-        setUser(mapFirebaseUser(cred.user));
+        if (auth && auth.currentUser !== null) {
+          setIsLoading(false);
+        }
       } else {
+        clearLocalSessionStorage();
         const localUid = getOrCreateLocalGuestUid();
         setUser({
           uid: localUid,
@@ -470,6 +495,7 @@ export function useAuth() {
           photoURL: null,
           providerId: 'anonymous',
         });
+        setIsLoading(false);
       }
     } catch (err: unknown) {
       const error = err as AuthError;
@@ -478,7 +504,6 @@ export function useAuth() {
       } else {
         setAuthError(error.message || 'アカウントの削除に失敗しました。');
       }
-    } finally {
       setIsLoading(false);
     }
   }, [rawFirebaseUser]);
