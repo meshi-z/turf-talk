@@ -178,6 +178,12 @@ describe('Admin insights aggregation (calculateAdminInsights & getRouteLabel)', 
     const bucket76To99At150 = insightsAt150.progressDistribution.find((b) => b.id === '76-99');
     assert.equal(bucket100At150?.count, 0);
     assert.equal(bucket76To99At150?.count, 1);
+
+    // 問題数が大幅に増えた場合（例: 2000問中1999問習得）も、未習得が1問残っている間は 100% に繰り上がらず 99.9% に抑えられること
+    assert.equal(
+      resolveEffectiveUserProgressPercent({ learnedCount: 1999, progressPercent: 100 }, 2000),
+      99.9
+    );
   });
 
   test('handles empty user list safely without division by zero', () => {

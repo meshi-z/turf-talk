@@ -320,7 +320,9 @@ export function resolveEffectiveUserProgressPercent(
 ): number {
   const safeTotal = Math.max(1, totalMasterPhrases);
   if (user.learnedCount > 0) {
-    return Math.min(100, round1((user.learnedCount / safeTotal) * 100));
+    return user.learnedCount >= safeTotal
+      ? 100
+      : Math.min(99.9, round1((user.learnedCount / safeTotal) * 100));
   }
   return Math.min(100, Math.max(0, round1(user.progressPercent)));
 }

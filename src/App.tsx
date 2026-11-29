@@ -316,7 +316,6 @@ export function App() {
               onOpenHallOfFame={() => setCurrentScreen('hall-of-fame')}
               onOpenAdmin={() => setCurrentScreen('admin')}
               onAddSampleHallOfFame={addSampleHallOfFameForDemo}
-              totalPhrases={phrases.length}
               phrases={phrases}
             />
           )}

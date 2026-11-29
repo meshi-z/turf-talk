@@ -96,24 +96,25 @@ export function normalizeUserProgress(
 
   // 旧バグ（全問達成時に learnedPhraseIds が空リセットされていた問題）からの非破壊復元:
   // 実在する正答実績（phrasePartners の記録キーおよび担当馬の learnedPhraseIdsInCareer）を統合して復元する
+  const uniqueRawLearnedIds = Array.from(new Set(rawLearnedIds));
   const restoredLearnedIds =
     safeLapCount > 1
       ? Array.from(
           new Set([
-            ...rawLearnedIds,
+            ...uniqueRawLearnedIds,
             ...Object.keys(safePhrasePartners),
             ...(migratedHorse.learnedPhraseIdsInCareer ?? []),
           ])
         )
-      : Array.from(new Set(rawLearnedIds));
+      : uniqueRawLearnedIds;
 
   const restoredLapLearnedIds = Array.isArray(raw.lapLearnedPhraseIds)
     ? Array.from(
         new Set(raw.lapLearnedPhraseIds.filter((id): id is string => typeof id === 'string'))
       )
-    : safeLapCount > 1
-      ? Array.from(new Set(rawLearnedIds))
-      : Array.from(new Set(rawLearnedIds));
+    : safeLapCount > 1 && uniqueRawLearnedIds.length >= getMergedPhrases().length
+      ? []
+      : uniqueRawLearnedIds;
 
   return validateAndSanitizeProgress({
     ...defaultProgress,
@@ -220,10 +221,10 @@ export function calculateUserSummary(
     ? uniqueLearnedIds.filter((id) => validPhraseIds.has(id)).length
     : uniqueLearnedIds.length;
 
-  const progressPercent = Math.min(
-    100,
-    Math.round((learnedCount / safeTotalCount) * 1000) / 10
-  );
+  const progressPercent =
+    learnedCount >= safeTotalCount
+      ? 100
+      : Math.min(99.9, Math.round((learnedCount / safeTotalCount) * 1000) / 10);
 
   const careerHorse = progress.careerHorse;
   const raceHistory = careerHorse?.raceHistory || [];

@@ -315,5 +315,17 @@ describe('Multi-device sync guard & cloud normalization (Issue #137)', () => {
       ['phrase-001', 'phrase-002'],
       '2nd lap progress before migration should be preserved in lapLearnedPhraseIds'
     );
+
+    // すでに全120問が learnedPhraseIds に保持されており lapLearnedPhraseIds のみ未設定の2周目データは、
+    // 2周目が120問消化済みと誤認されないよう空配列 [] で初期化されること
+    const fullMasteredWithoutLapField: Partial<UserProgress> = {
+      lastTrainingDate: today,
+      lapCount: 2,
+      learnedPhraseIds: Array.from({ length: 120 }, (_, i) => `phrase-${String(i + 1).padStart(3, '0')}`),
+    };
+    const normalizedFull = normalizeUserProgress(fullMasteredWithoutLapField, undefined, today);
+    assert.strictEqual(normalizedFull.lapCount, 2);
+    assert.strictEqual(normalizedFull.learnedPhraseIds.length, 120);
+    assert.deepStrictEqual(normalizedFull.lapLearnedPhraseIds, []);
   });
 });

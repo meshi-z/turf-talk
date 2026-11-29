@@ -72,6 +72,30 @@ export interface DailySelectionResult {
 }
 
 /**
+ * コース内全問が習得済みの際、現在の周回内で未消化のフレーズを優先して復習選出する共通ヘルパー
+ */
+function selectLapReviewPhrases(
+  coursePhrases: readonly PhraseItem[],
+  lapLearnedIds: readonly string[] | undefined,
+  count: number,
+  shuffleFn: (items: readonly PhraseItem[]) => PhraseItem[]
+): PhraseItem[] {
+  if (!lapLearnedIds || lapLearnedIds.length === 0) {
+    return shuffleFn(coursePhrases).slice(0, count);
+  }
+  const lapSet = new Set(lapLearnedIds);
+  const unreviewed = coursePhrases.filter((p) => !lapSet.has(p.id));
+  if (unreviewed.length >= count) {
+    return shuffleFn(unreviewed).slice(0, count);
+  }
+  if (unreviewed.length > 0) {
+    const reviewed = coursePhrases.filter((p) => lapSet.has(p.id));
+    return [...unreviewed, ...shuffleFn(reviewed).slice(0, count - unreviewed.length)];
+  }
+  return shuffleFn(coursePhrases).slice(0, count);
+}
+
+/**
  * コース種別に応じて対象フレーズをフィルタリングする
  */
 export function filterPhrasesByCourse(
@@ -128,24 +152,9 @@ export function selectDailyPhrases(
   } else {
     // コース内全問が履修済みの場合: 復習出題（現在の周回で未消化のフレーズがあれば優先して一巡させる）
     isReview = true;
-    if (lapLearnedIds && lapLearnedIds.length > 0) {
-      const lapSet = new Set(lapLearnedIds);
-      const unreviewedInLap = coursePhrases.filter((p) => !lapSet.has(p.id));
-      const reviewedInLap = coursePhrases.filter((p) => lapSet.has(p.id));
-
-      if (unreviewedInLap.length >= count) {
-        selected = seededShuffle(unreviewedInLap, rng).slice(0, count);
-      } else if (unreviewedInLap.length > 0) {
-        const remainingCount = count - unreviewedInLap.length;
-        const shuffledReviewed = seededShuffle(reviewedInLap, rng);
-        selected = [...unreviewedInLap, ...shuffledReviewed.slice(0, remainingCount)];
-      } else {
-        selected = seededShuffle(coursePhrases, rng).slice(0, count);
-      }
-    } else {
-      const shuffledAll = seededShuffle(coursePhrases, rng);
-      selected = shuffledAll.slice(0, count);
-    }
+    selected = selectLapReviewPhrases(coursePhrases, lapLearnedIds, count, (items) =>
+      seededShuffle(items, rng)
+    );
   }
 
   // 要件: 「回答の選択肢の並び順は、固定ではなく、同一の問題であっても開くたびに並び順が異なるようにしてください」
@@ -210,25 +219,7 @@ export function selectExtraTrainingPhrases(
   if (unlearned.length === 0) {
     // コース内全問習得済みの場合: 全フレーズから選出（周回内未消化があれば優先して復習出題）
     isReview = true;
-    if (lapLearnedIds && lapLearnedIds.length > 0) {
-      const lapSet = new Set(lapLearnedIds);
-      const unreviewedInLap = coursePhrases.filter((p) => !lapSet.has(p.id));
-      const reviewedInLap = coursePhrases.filter((p) => lapSet.has(p.id));
-
-      if (unreviewedInLap.length >= count) {
-        selected = shuffleArray(unreviewedInLap).slice(0, count);
-      } else if (unreviewedInLap.length > 0) {
-        const neededFromReviewed = count - unreviewedInLap.length;
-        selected = [
-          ...unreviewedInLap,
-          ...shuffleArray(reviewedInLap).slice(0, neededFromReviewed),
-        ];
-      } else {
-        selected = shuffleArray(coursePhrases).slice(0, count);
-      }
-    } else {
-      selected = shuffleArray(coursePhrases).slice(0, count);
-    }
+    selected = selectLapReviewPhrases(coursePhrases, lapLearnedIds, count, shuffleArray);
   } else if (unlearned.length === 1) {
     // 未習得が1問のみの場合: 未習得1問 ＋ 習得済みから補充
     const neededFromLearned = Math.min(count - 1, shuffledLearned.length);

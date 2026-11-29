@@ -71,7 +71,11 @@ export const PhraseBookScreen: FC<PhraseBookScreenProps> = ({
     [phrases, learnedSet]
   );
   const progressPercent =
-    totalCount > 0 ? Math.min(100, Math.round((learnedTotalCount / totalCount) * 100)) : 0;
+    totalCount <= 0
+      ? 0
+      : learnedTotalCount >= totalCount
+        ? 100
+        : Math.min(99, Math.round((learnedTotalCount / totalCount) * 100));
 
   const uphillTotal = useMemo(
     () => phrases.filter((p) => (p.type ?? 'phrase') === 'phrase').length,

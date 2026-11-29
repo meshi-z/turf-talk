@@ -128,13 +128,17 @@ export const HomeScreen: FC<HomeScreenProps> = ({
     peak: { text: '絶好調 ⤴', color: 'text-amber-950 bg-[#E6C762] border-[#C59B27]' },
   }[progress.condition];
 
-  const totalPhrases = customTotalPhrases ?? phrases?.length ?? INITIAL_PHRASES.length;
+  const totalPhrases = phrases ? phrases.length : (customTotalPhrases ?? INITIAL_PHRASES.length);
   const learnedSet = new Set(progress.learnedPhraseIds ?? []);
   const learnedCount = phrases
     ? phrases.filter((p) => learnedSet.has(p.id)).length
     : learnedSet.size;
   const progressPercent =
-    totalPhrases > 0 ? Math.min(100, Math.round((learnedCount / totalPhrases) * 100)) : 0;
+    totalPhrases <= 0
+      ? 0
+      : learnedCount >= totalPhrases
+        ? 100
+        : Math.min(99, Math.round((learnedCount / totalPhrases) * 100));
 
   const isWeekendMode = appMode === 'weekend';
 
