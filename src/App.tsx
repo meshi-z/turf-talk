@@ -429,8 +429,18 @@ export function App() {
         onLoginGoogle={loginWithGoogle}
         onLoginTwitter={loginWithTwitter}
         onUnlinkAccount={handleUnlinkAccount}
-        onSignOut={handleSignOut}
-        onDeleteAccount={handleDeleteAccount}
+        onSignOut={async () => {
+          if (await handleSignOut()) {
+            setLastCareerAdvance(null);
+            setCurrentScreen('home');
+          }
+        }}
+        onDeleteAccount={async () => {
+          if (await handleDeleteAccount()) {
+            setLastCareerAdvance(null);
+            setCurrentScreen('home');
+          }
+        }}
       />
     </div>
   );

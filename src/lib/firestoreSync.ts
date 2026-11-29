@@ -25,6 +25,8 @@ export interface CloudSaveGuardParams {
   lastSyncedSerialized: string | null;
 }
 
+export const USER_PROGRESS_STORAGE_KEY = 'turftalk_user_progress_v1';
+
 const DEFAULT_BASE_PROGRESS: UserProgress = {
   lastTrainingDate: null,
   streakDays: 0,
@@ -49,6 +51,38 @@ const DEFAULT_BASE_PROGRESS: UserProgress = {
   bookmarkedPhraseIds: [],
   phrasePartners: {},
 };
+
+/**
+ * 新規ユーザーおよびログアウト・アカウント切り替え直後のクリーンな初期進捗データを生成する
+ */
+export function createInitialUserProgress(today: string = getLogicalDateString()): UserProgress {
+  return {
+    ...DEFAULT_BASE_PROGRESS,
+    careerHorse: createDefaultCareerHorse(),
+    hallOfFame: [],
+    learnedPhraseIds: [],
+    lapLearnedPhraseIds: [],
+    todayPhraseIds: [],
+    todayWoodchipPhraseIds: [],
+    completedCoursesToday: [],
+    bookmarkedPhraseIds: [],
+    phrasePartners: {},
+    currentWeekMonday: getLogicalWeekMonday(today),
+  };
+}
+
+/**
+ * 確定済みUIDから別のUIDへ切り替わった際（ログアウト後の新規匿名ゲスト移行・別アカウントログイン時）に、
+ * 前のユーザーのメモリ進捗を初期化すべきか判定する。
+ * 初回起動時（previousOwnerUid が null）や同一UIDでのアカウント昇格（linkWithPopup）・連携解除（unlink）では false を返す。
+ */
+export function shouldResetProgressForUserSwitch(
+  previousOwnerUid: string | null | undefined,
+  nextUid: string | null | undefined
+): boolean {
+  if (!previousOwnerUid || !nextUid) return false;
+  return previousOwnerUid !== nextUid;
+}
 
 /**
  * LocalStorage または Firestore から読み込んだ進捗データを、

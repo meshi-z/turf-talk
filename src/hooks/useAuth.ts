@@ -18,6 +18,7 @@ import { auth, isFirebaseConfigured } from '../lib/firebase.ts';
 import {
   markAccountDeletedInFirestore,
   updateUserAuthMetaInFirestore,
+  USER_PROGRESS_STORAGE_KEY,
 } from '../lib/firestoreSync.ts';
 
 export type AuthProviderType = 'anonymous' | 'google.com' | 'twitter.com' | 'offline';
@@ -45,7 +46,23 @@ export interface FirebaseUserLike {
   }>;
 }
 
-const LOCAL_GUEST_UID_KEY = 'turftalk_local_guest_uid_v1';
+export const LOCAL_GUEST_UID_KEY = 'turftalk_local_guest_uid_v1';
+
+/**
+ * ログアウト・退会時にローカルストレージの進捗キャッシュおよびゲストUIDを削除する
+ */
+export function clearLocalSessionStorage(
+  storage: Pick<Storage, 'removeItem'> | null =
+    typeof window !== 'undefined' ? window.localStorage : null
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(LOCAL_GUEST_UID_KEY);
+    storage.removeItem(USER_PROGRESS_STORAGE_KEY);
+  } catch {
+    // プライベートブラウジング等のストレージ制限時は無視
+  }
+}
 
 function getOrCreateLocalGuestUid(): string {
   if (typeof window === 'undefined') return 'mock-guest-uid';
@@ -421,16 +438,19 @@ export function useAuth() {
   /**
    * ログアウト
    */
-  const handleSignOut = useCallback(async () => {
-    if (!auth) return;
+  const handleSignOut = useCallback(async (): Promise<boolean> => {
+    if (!auth) return false;
     setIsLoading(true);
     setAuthError(null);
     try {
+      clearLocalSessionStorage();
       await signOut(auth);
       // ログアウト後は自動的に新規の匿名ユーザーに切り替わる
+      return true;
     } catch (err: unknown) {
       const error = err as AuthError;
       setAuthError(error.message || 'ログアウトに失敗しました。');
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -439,7 +459,7 @@ export function useAuth() {
   /**
    * アカウント削除・退会処理
    */
-  const deleteAccount = useCallback(async () => {
+  const deleteAccount = useCallback(async (): Promise<boolean> => {
     setIsLoading(true);
     setAuthError(null);
 
@@ -450,10 +470,7 @@ export function useAuth() {
         await deleteUser(rawFirebaseUser);
       }
       // ローカルの全進捗・セッションデータを初期化
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem(LOCAL_GUEST_UID_KEY);
-        localStorage.removeItem('turftalk_user_progress_v1');
-      }
+      clearLocalSessionStorage();
 
       // 退会後は自動的に新しいゲストとして再初期化
       if (auth && isFirebaseConfigured()) {
@@ -471,6 +488,7 @@ export function useAuth() {
           providerId: 'anonymous',
         });
       }
+      return true;
     } catch (err: unknown) {
       const error = err as AuthError;
       if (error.code === 'auth/requires-recent-login') {
@@ -478,6 +496,7 @@ export function useAuth() {
       } else {
         setAuthError(error.message || 'アカウントの削除に失敗しました。');
       }
+      return false;
     } finally {
       setIsLoading(false);
     }
