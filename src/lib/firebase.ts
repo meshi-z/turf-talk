@@ -1,8 +1,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import type { AppCheck } from 'firebase/app-check';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
-import { initAppCheck } from './appCheck.ts';
+import { initAppCheck, type AppCheckInitDeps } from './appCheck.ts';
 
 export interface FirebaseConfig {
   apiKey?: string;
@@ -38,7 +37,6 @@ export function isFirebaseConfigured(config: FirebaseConfig = rawConfig): boolea
 
 export interface FirebaseServices {
   firebaseApp: FirebaseApp | null;
-  appCheck: AppCheck | null;
   auth: Auth | null;
   db: Firestore | null;
 }
@@ -47,7 +45,7 @@ export interface FirebaseInitDeps {
   hasWindow?: boolean;
   getExistingApps?: () => FirebaseApp[];
   initApp?: (config: FirebaseConfig) => FirebaseApp;
-  initAppCheckFn?: (app: FirebaseApp) => AppCheck | null;
+  appCheckDeps?: AppCheckInitDeps;
   initAuth?: (app: FirebaseApp) => Auth;
   initFirestore?: (app: FirebaseApp) => Firestore;
 }
@@ -63,7 +61,6 @@ export function initializeFirebaseServices(
   if (!hasWindow || !isFirebaseConfigured(config)) {
     return {
       firebaseApp: null,
-      appCheck: null,
       auth: null,
       db: null,
     };
@@ -71,12 +68,10 @@ export function initializeFirebaseServices(
 
   const getExistingApps = deps.getExistingApps ?? getApps;
   const initApp = deps.initApp ?? initializeApp;
-  const initAppCheckFn = deps.initAppCheckFn ?? ((app: FirebaseApp) => initAppCheck(app));
   const initAuth = deps.initAuth ?? getAuth;
   const initFirestore = deps.initFirestore ?? getFirestore;
 
   let appInstance: FirebaseApp | null = null;
-  let appCheckInstance: AppCheck | null = null;
   let authInstance: Auth | null = null;
   let firestoreInstance: Firestore | null = null;
 
@@ -84,7 +79,7 @@ export function initializeFirebaseServices(
     const existingApps = getExistingApps();
     appInstance = existingApps.length > 0 ? existingApps[0] : initApp(config);
     // Auth / Firestore の初回通信が行われる前に App Check を確実に1回初期化する
-    appCheckInstance = initAppCheckFn(appInstance);
+    initAppCheck(appInstance, deps.appCheckDeps);
     authInstance = initAuth(appInstance);
     firestoreInstance = initFirestore(appInstance);
   } catch (error) {
@@ -93,7 +88,6 @@ export function initializeFirebaseServices(
 
   return {
     firebaseApp: appInstance,
-    appCheck: appCheckInstance,
     auth: authInstance,
     db: firestoreInstance,
   };
@@ -102,6 +96,5 @@ export function initializeFirebaseServices(
 const initializedServices = initializeFirebaseServices();
 
 export const firebaseApp = initializedServices.firebaseApp;
-export const appCheck = initializedServices.appCheck;
 export const auth = initializedServices.auth;
 export const db = initializedServices.db;
