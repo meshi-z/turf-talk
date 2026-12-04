@@ -6,7 +6,12 @@ import {
   validateAndSanitizeProgress,
   reconcileWithCloud,
 } from '../src/lib/securityValidator.ts';
-import { initAppCheck } from '../src/lib/appCheck.ts';
+import { initAppCheck, resetAppCheckStateForTest } from '../src/lib/appCheck.ts';
+import { initializeFirebaseServices } from '../src/lib/firebase.ts';
+import type { FirebaseApp } from 'firebase/app';
+import type { AppCheck } from 'firebase/app-check';
+import type { Auth } from 'firebase/auth';
+import type { Firestore } from 'firebase/firestore';
 import type { UserProgress } from '../src/types/index.ts';
 
 describe('Data sanitization & anti-tampering (securityValidator.ts)', () => {
@@ -124,7 +129,162 @@ describe('Firestore rules syntax and App Check (firestore.rules & appCheck.ts)',
   });
 
   test('initAppCheck returns null safely in test environment', () => {
+    resetAppCheckStateForTest();
     const result = initAppCheck();
     assert.strictEqual(result, null);
+  });
+
+  test('initializeFirebaseServices invokes real initAppCheck strictly before getAuth and getFirestore (#161)', () => {
+    resetAppCheckStateForTest();
+    const callOrder: string[] = [];
+    const mockApp = { name: '[DEFAULT]' } as FirebaseApp;
+    const mockAppCheck = { app: mockApp } as AppCheck;
+    const mockAuth = { name: 'mock-auth' } as unknown as Auth;
+    const mockDb = { type: 'firestore' } as unknown as Firestore;
+
+    const services = initializeFirebaseServices(
+      {
+        apiKey: 'AIzaSyTestValidApiKey12345',
+        projectId: 'turf-talk-test',
+        appId: '1:1234567890:web:abcdef123456',
+      },
+      {
+        hasWindow: true,
+        getExistingApps: () => [],
+        initApp: () => {
+          callOrder.push('initializeApp');
+          return mockApp;
+        },
+        appCheckDeps: {
+          hasWindow: true,
+          isDevEnv: () => false,
+          siteKey: '  6LcValidRecaptchaSiteKey_12345\n',
+          createAppCheck: (app, key) => {
+            assert.strictEqual(app, mockApp);
+            assert.strictEqual(key, '6LcValidRecaptchaSiteKey_12345');
+            callOrder.push('initAppCheck');
+            return mockAppCheck;
+          },
+        },
+        initAuth: (app) => {
+          assert.strictEqual(app, mockApp);
+          callOrder.push('getAuth');
+          return mockAuth;
+        },
+        initFirestore: (app) => {
+          assert.strictEqual(app, mockApp);
+          callOrder.push('getFirestore');
+          return mockDb;
+        },
+      }
+    );
+
+    assert.deepStrictEqual(callOrder, [
+      'initializeApp',
+      'initAppCheck',
+      'getAuth',
+      'getFirestore',
+    ]);
+    assert.strictEqual(services.firebaseApp, mockApp);
+    assert.strictEqual(services.auth, mockAuth);
+    assert.strictEqual(services.db, mockDb);
+    resetAppCheckStateForTest();
+  });
+
+  test('initAppCheck initializes once in production with VITE_RECAPTCHA_SITE_KEY and caches instance (#161)', () => {
+    resetAppCheckStateForTest();
+    const mockApp = { name: '[DEFAULT]' } as FirebaseApp;
+    const mockAppCheck = { app: mockApp } as AppCheck;
+    let initCount = 0;
+
+    const first = initAppCheck(mockApp, {
+      hasWindow: true,
+      isDevEnv: () => false,
+      siteKey: '6LcValidRecaptchaSiteKey_12345',
+      createAppCheck: () => {
+        initCount += 1;
+        return mockAppCheck;
+      },
+    });
+
+    assert.strictEqual(first, mockAppCheck);
+    assert.strictEqual(initCount, 1);
+
+    // 2回目の呼び出し（引数省略含む）では再初期化せず既存インスタンスを返すこと
+    const second = initAppCheck(undefined, {
+      hasWindow: true,
+      isDevEnv: () => false,
+      siteKey: '6LcValidRecaptchaSiteKey_12345',
+      createAppCheck: () => {
+        initCount += 1;
+        return mockAppCheck;
+      },
+    });
+
+    assert.strictEqual(second, mockAppCheck);
+    assert.strictEqual(initCount, 1);
+    resetAppCheckStateForTest();
+  });
+
+  test('initAppCheck skips safely on localhost/dev, missing/blank/placeholder key, or initialization error (#161)', () => {
+    resetAppCheckStateForTest();
+    const mockApp = { name: '[DEFAULT]' } as FirebaseApp;
+    let createCalled = false;
+
+    // 1. ローカル開発環境
+    assert.strictEqual(
+      initAppCheck(mockApp, {
+        hasWindow: true,
+        isDevEnv: () => true,
+        siteKey: '6LcValidRecaptchaSiteKey_12345',
+        createAppCheck: () => {
+          createCalled = true;
+          return { app: mockApp } as AppCheck;
+        },
+      }),
+      null
+    );
+
+    // 2. 未設定・空白のみ・プレースホルダー値
+    for (const invalidKey of ['', '   \n ', 'your-site-key-here']) {
+      assert.strictEqual(
+        initAppCheck(mockApp, {
+          hasWindow: true,
+          isDevEnv: () => false,
+          siteKey: invalidKey,
+          createAppCheck: () => {
+            createCalled = true;
+            return { app: mockApp } as AppCheck;
+          },
+        }),
+        null
+      );
+    }
+    assert.strictEqual(createCalled, false);
+
+    // 3. 初期化例外時もクラッシュせず null を返す
+    assert.strictEqual(
+      initAppCheck(mockApp, {
+        hasWindow: true,
+        isDevEnv: () => false,
+        siteKey: '6LcValidRecaptchaSiteKey_12345',
+        createAppCheck: () => {
+          throw new Error('Simulated App Check failure');
+        },
+      }),
+      null
+    );
+    resetAppCheckStateForTest();
+  });
+
+  test('application entrypoint (src/main.tsx) evaluates firebase.ts before App.tsx (#161)', () => {
+    const mainContent = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf-8');
+    const firebaseImportIndex = mainContent.indexOf('./lib/firebase.ts');
+    const appImportIndex = mainContent.indexOf('./App.tsx');
+    assert.ok(firebaseImportIndex !== -1, 'src/main.tsx must import ./lib/firebase.ts');
+    assert.ok(
+      firebaseImportIndex < appImportIndex,
+      'src/main.tsx must evaluate ./lib/firebase.ts before ./App.tsx'
+    );
   });
 });

@@ -71,6 +71,7 @@ GitHub のリポジトリ画面（`https://github.com/meshi-z/turf-talk/settings
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | `123456789012` |
 | `VITE_FIREBASE_APP_ID` | `1:123456789012:web:abcdef...` |
 | `VITE_FIREBASE_MEASUREMENT_ID` | `G-XXXXXXXXXX` |
+| `VITE_RECAPTCHA_SITE_KEY` | `6Lc...`（※任意: Firebase App Check 用の reCAPTCHA v3 サイトキー。未設定時は自動スキップ） |
 | `FIREBASE_SERVICE_ACCOUNT` | ※手順 3 で自動登録された場合は登録不要 |
 
 ---

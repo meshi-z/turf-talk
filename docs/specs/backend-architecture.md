@@ -159,7 +159,8 @@ Issue #102 の対応方針に基づき、クライアント単体の難読化に
    - 本人のみ読み書き許可 (`request.auth.uid == userId`)
    - データの整合性検証（にんじん上限 `carrotCount <= 3`、不自然なスコア急増の拒否）
 2. **Firebase App Check**:
-   - Firebase Hosting と連携し、reCAPTCHA Enterprise / v3 を用いて正規の TurfTalk Web アプリ以外からの不正リクエストを遮断。
+   - Firebase Hosting と連携し、reCAPTCHA v3 を用いて正規の TurfTalk Web アプリ以外からの不正リクエストを遮断。
+   - クライアント起動時（`src/main.tsx` ➡ `src/lib/firebase.ts` の `initializeFirebaseServices`）において、`initializeApp` 直後かつ `getAuth` / `getFirestore` のインスタンス生成より前に `initAppCheck()` を1回実行し、初回通信から App Check トークンが付与される順序を保証する（ローカル開発環境や `VITE_RECAPTCHA_SITE_KEY` 未設定時はエラーを出さず安全にスキップ）。
 3. **クラウド正本リコンサイル & マルチデバイス同期（Issue #137）**:
    - ローカル側（DevTools等）で値が変更されても、クラウド側データ（Firestore）を正本として同期・上書き復元。
    - 同一アカウントでログイン連携している複数端末間で、常にバックエンド（Firestore）の最新データを正として同期するため、**`onSnapshot`（リアルタイム購読）と `visibilitychange` / `focus`（タブ・アプリ復帰時の再購読・再取得）を併用**する。
