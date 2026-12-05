@@ -98,7 +98,12 @@ export function App() {
     setDebugRaceCompleted,
     conditionTier,
     markRaceCompleted,
-  } = useTrainingProgress(user?.uid, phrases, forceSignOutDeletedAccount);
+  } = useTrainingProgress(
+    user?.uid,
+    phrases,
+    forceSignOutDeletedAccount,
+    user ? { isAnonymous: user.isAnonymous, providerId: user.providerId } : undefined
+  );
 
   const [raceRemainingReserves, setRaceRemainingReserves] = useState<number>(0);
   const [raceCarrotReward, setRaceCarrotReward] = useState<number>(0);

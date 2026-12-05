@@ -1,4 +1,4 @@
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase.ts';
 import {
   INITIAL_PHRASES,
@@ -231,7 +231,8 @@ export function fetchCloudPhrasesFromFirestore(): Promise<PhraseItem[]> {
     }
 
     const colRef = collection(db, PHRASES_COLLECTION_NAME);
-    getDocs(colRef)
+    const publishedQuery = query(colRef, where('isPublished', '!=', false));
+    getDocs(publishedQuery)
       .then((snapshot) => {
         const cloudPhrases: PhraseItem[] = [];
         snapshot.forEach((docSnap) => {

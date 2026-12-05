@@ -156,8 +156,9 @@ export interface UserDocument {
 Issue #102 の対応方針に基づき、クライアント単体の難読化に依存せず、クラウド側のサーバーサイド検証とクライアント整合性検証でデータの健全性を担保します。
 
 1. **Firestore セキュリティルール (`firestore.rules`)**:
-   - 本人のみ読み書き許可 (`request.auth.uid == userId`)
-   - データの整合性検証（にんじん上限 `carrotCount <= 3`、不自然なスコア急増の拒否）
+   - 本人のみ読み書き許可 (`request.auth.uid == userId`)、物理削除（`delete`）は管理者のみ許可
+   - 許可キー制限（`hasOnly`）および `progressData` / `careerHorse` 内部を含むデータ整合性検証（にんじん上限 `carrotCount <= 3`、週間調教日数 `0〜7`、キャリア週 `1〜4`、馬体重 `350〜650kg` 等）
+   - `phrases/{phraseId}` は公開配信中（`isPublished != false`）のみ一般読み取りを許可し、非公開（下書き）は管理者のみ閲覧可能
 2. **Firebase App Check**:
    - Firebase Hosting と連携し、reCAPTCHA v3 を用いて正規の TurfTalk Web アプリ以外からの不正リクエストを遮断。
    - クライアント起動時（`src/main.tsx` ➡ `src/lib/firebase.ts` の `initializeFirebaseServices`）において、`initializeApp` 直後かつ `getAuth` / `getFirestore` のインスタンス生成より前に `initAppCheck()` を1回実行し、初回通信から App Check トークンが付与される順序を保証する（ローカル開発環境や `VITE_RECAPTCHA_SITE_KEY` 未設定時はエラーを出さず安全にスキップ）。
@@ -184,14 +185,17 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // ユーザー進捗: 本人のみ読み書き可能。管理者は読み書き可能
+    // ユーザー進捗: 本人（スキーマ・progressData検証通過時）または管理者のみ読み書き可能
     match /users/{userId} {
-      allow read, write: if (request.auth != null && request.auth.uid == userId) || isAdmin();
+      allow read: if (request.auth != null && request.auth.uid == userId) || isAdmin();
+      allow create: if (request.auth != null && request.auth.uid == userId && isValidUserDocument(request.resource.data, userId)) || isAdmin();
+      allow update: if (request.auth != null && request.auth.uid == userId && isValidUserDocument(request.resource.data, userId) && isImmutableUserFieldsUnchanged()) || isAdmin();
+      allow delete: if isAdmin();
     }
     
-    // フレーズマスター: 全員読み取り可能。管理者のみ書き込み可能
+    // フレーズマスター: 公開フレーズのみ全員読み取り可能（非公開下書きは管理者のみ）、管理者のみ書き込み可能
     match /phrases/{phraseId} {
-      allow read: if true;
+      allow read: if resource.data.isPublished != false || isAdmin();
       allow write: if isAdmin();
     }
   }

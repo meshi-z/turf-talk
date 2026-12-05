@@ -101,12 +101,20 @@ export function normalizeUserProgress(
   const savedStreak = typeof raw.streakDays === 'number' ? raw.streakDays : defaultProgress.streakDays;
   const savedCarrots = typeof raw.carrotCount === 'number' ? raw.carrotCount : defaultProgress.carrotCount;
 
-  const evalResult = evaluateStreakWithCarrotRescue(
-    savedStreak,
-    raw.lastTrainingDate ?? null,
-    today,
-    savedCarrots
-  );
+  const alreadyRescuedToday = raw.lastCarrotUsedDate === today;
+  const evalResult = alreadyRescuedToday
+    ? {
+        streakDays: savedStreak,
+        carrotCount: savedCarrots,
+        carrotsUsed: 0,
+        rescuedByCarrot: false,
+      }
+    : evaluateStreakWithCarrotRescue(
+        savedStreak,
+        raw.lastTrainingDate ?? null,
+        today,
+        savedCarrots
+      );
 
   const migratedHorse = migrateToCareerHorse(raw);
 
@@ -366,29 +374,95 @@ export function subscribeUserProgressFromFirestore(
   }
 }
 
+export interface UserAuthMeta {
+  isAnonymous?: boolean;
+  providerId?: string;
+}
+
+export interface FirestoreWriteDeps {
+  isConfigured?: () => boolean;
+  readDoc?: (uid: string) => Promise<{ exists: boolean; data?: Record<string, unknown> }>;
+  writeDoc?: (uid: string, payload: Record<string, unknown>, mergeFields: string[]) => Promise<void>;
+  createTimestamp?: () => unknown;
+}
+
+async function readUserDocSnapshot(
+  uid: string,
+  deps?: FirestoreWriteDeps
+): Promise<{ exists: boolean; data?: Record<string, unknown> }> {
+  if (deps?.readDoc) {
+    return deps.readDoc(uid);
+  }
+  if (!db) {
+    return { exists: false };
+  }
+  const snap = await getDoc(doc(db, 'users', uid));
+  return {
+    exists: snap.exists(),
+    data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
+  };
+}
+
+async function writeUserDocPayload(
+  uid: string,
+  payload: Record<string, unknown>,
+  deps?: FirestoreWriteDeps
+): Promise<void> {
+  const mergeFields = Object.keys(payload);
+  if (deps?.writeDoc) {
+    await deps.writeDoc(uid, payload, mergeFields);
+  } else if (db) {
+    await setDoc(doc(db, 'users', uid), payload, { mergeFields });
+  }
+}
+
 /**
- * ユーザーの進捗データを Firestore に保存（サマリー値自動更新）する
+ * 既存の users/{uid} ドキュメントが Firestore ルールの必須サマリーおよび progressData を満たしているか判定する
+ */
+export function hasValidStoredUserDocument(data: Record<string, unknown> | undefined): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof data.uid !== 'string' || data.uid.length === 0) return false;
+  if (typeof data.carrotCount !== 'number' || data.carrotCount < 0 || data.carrotCount > 3) return false;
+  if (typeof data.streakDays !== 'number' || data.streakDays < 0) return false;
+  if (typeof data.learnedCount !== 'number' || data.learnedCount < 0 || data.learnedCount > 1000) return false;
+  if (typeof data.currentHorseWeek !== 'number' || data.currentHorseWeek < 1 || data.currentHorseWeek > 4) return false;
+  if (typeof data.progressPercent !== 'number' || data.progressPercent < 0 || data.progressPercent > 100) return false;
+  if (typeof data.currentHorseName !== 'string' || data.currentHorseName.length === 0) return false;
+  if (typeof data.currentHorseRoute !== 'string' || data.currentHorseRoute.length === 0) return false;
+  if (typeof data.totalRaceWins !== 'number' || data.totalRaceWins < 0) return false;
+  if (typeof data.totalHallOfFameCount !== 'number' || data.totalHallOfFameCount < 0) return false;
+  if (!data.progressData || typeof data.progressData !== 'object') return false;
+  const progressRecord = data.progressData as Record<string, unknown>;
+  if (typeof progressRecord.weekdayTrainingDays !== 'number') return false;
+  return !validateAndSanitizeProgress(data.progressData as UserProgress).hasTampered;
+}
+
+/**
+ * ユーザーの進捗データを Firestore に保存（サニタイズ＋サマリー値自動更新）する
  */
 export async function saveUserProgressToFirestore(
   uid: string,
   progress: UserProgress,
-  userMeta?: { isAnonymous?: boolean; providerId?: string },
-  summaryOptions?: number | SummaryCalcOptions
+  userMeta?: UserAuthMeta,
+  summaryOptions?: number | SummaryCalcOptions,
+  deps?: FirestoreWriteDeps
 ): Promise<boolean> {
-  if (!isFirebaseConfigured() || !db || !uid) {
+  const configured = deps?.isConfigured ? deps.isConfigured() : isFirebaseConfigured() && Boolean(db);
+  if (!configured || !uid) {
     return false;
   }
 
   try {
-    const summary = calculateUserSummary(progress, summaryOptions);
-    const userDocRef = doc(db, 'users', uid);
+    const safeProgress = validateAndSanitizeProgress(progress).sanitized;
+    const summary = calculateUserSummary(safeProgress, summaryOptions);
+    const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
 
     const payload: Record<string, unknown> = {
       uid,
       ...summary,
-      progressData: progress,
-      updatedAt: serverTimestamp(),
-      lastActiveAt: serverTimestamp(),
+      progressData: safeProgress,
+      updatedAt: makeTimestamp(),
+      lastActiveAt: makeTimestamp(),
       isDeleted: false,
       deletedAt: null,
     };
@@ -400,7 +474,7 @@ export async function saveUserProgressToFirestore(
       payload.providerId = userMeta.providerId;
     }
 
-    await setDoc(userDocRef, payload, { merge: true });
+    await writeUserDocPayload(uid, payload, deps);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to save user progress:', error);
@@ -411,29 +485,41 @@ export async function saveUserProgressToFirestore(
 /**
  * アカウントを論理削除（Soft Delete）として記録する（物理削除は行わない）
  */
-export async function markAccountDeletedInFirestore(uid: string): Promise<boolean> {
-  if (!isFirebaseConfigured() || !db || !uid) {
+export async function markAccountDeletedInFirestore(
+  uid: string,
+  deps?: FirestoreWriteDeps
+): Promise<boolean> {
+  const configured = deps?.isConfigured ? deps.isConfigured() : isFirebaseConfigured() && Boolean(db);
+  if (!configured || !uid) {
     return false;
   }
 
   try {
-    const userDocRef = doc(db, 'users', uid);
-    const snap = await getDoc(userDocRef);
-    const hasSummaryFields = snap.exists() && typeof snap.data()?.carrotCount === 'number';
-    const fallbackSummary = hasSummaryFields
+    const existing = await readUserDocSnapshot(uid, deps);
+    const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
+    const hasCompleteFields = existing.exists && hasValidStoredUserDocument(existing.data);
+    const baseProgress =
+      existing.data?.progressData && typeof existing.data.progressData === 'object'
+        ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
+        : validateAndSanitizeProgress(createInitialUserProgress()).sanitized;
+    const fallbackFields = hasCompleteFields
       ? {}
-      : { uid, ...calculateUserSummary(createInitialUserProgress()) };
+      : {
+          uid,
+          ...calculateUserSummary(baseProgress),
+          progressData: baseProgress,
+          lastActiveAt: makeTimestamp(),
+        };
 
-    await setDoc(
-      userDocRef,
-      {
-        ...fallbackSummary,
-        isDeleted: true,
-        deletedAt: new Date().toISOString(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const payload: Record<string, unknown> = {
+      ...fallbackFields,
+      uid,
+      isDeleted: true,
+      deletedAt: new Date().toISOString(),
+      updatedAt: makeTimestamp(),
+    };
+
+    await writeUserDocPayload(uid, payload, deps);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to mark account as deleted:', error);
@@ -467,29 +553,48 @@ export async function restoreAccountInFirestore(uid: string): Promise<boolean> {
   }
 }
 
+export interface UpdateUserAuthMetaOptions extends FirestoreWriteDeps {
+  fallbackProgress?: Partial<UserProgress>;
+}
+
 /**
- * ユーザーの認証連携メタデータ（isAnonymous, providerId）を Firestore に反映する
+ * ユーザーの認証連携メタデータ（isAnonymous, providerId）を Firestore に反映する。
+ * ドキュメント未作成（または必須進捗フィールド欠損）の場合は、単体メタデータ書き込みによる
+ * ルール拒否を防ぐため saveUserProgressToFirestore に委譲して完全な初期/現在データを保存する。
  */
 export async function updateUserAuthMetaInFirestore(
   uid: string,
-  meta: { isAnonymous: boolean; providerId: string }
+  meta: { isAnonymous: boolean; providerId: string },
+  options?: UpdateUserAuthMetaOptions
 ): Promise<boolean> {
-  if (!isFirebaseConfigured() || !db || !uid) {
+  const configured = options?.isConfigured ? options.isConfigured() : isFirebaseConfigured() && Boolean(db);
+  if (!configured || !uid) {
     return false;
   }
 
   try {
-    const userDocRef = doc(db, 'users', uid);
-    await setDoc(
-      userDocRef,
-      {
-        uid,
-        isAnonymous: meta.isAnonymous,
-        providerId: meta.providerId,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const existing = await readUserDocSnapshot(uid, options);
+
+    if (!existing.exists || !hasValidStoredUserDocument(existing.data)) {
+      const storedProgress =
+        existing.data?.progressData && typeof existing.data.progressData === 'object'
+          ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
+          : options?.fallbackProgress
+            ? normalizeUserProgress(options.fallbackProgress)
+            : createInitialUserProgress();
+
+      return await saveUserProgressToFirestore(uid, storedProgress, meta, undefined, options);
+    }
+
+    const makeTimestamp = options?.createTimestamp ?? serverTimestamp;
+    const payload: Record<string, unknown> = {
+      uid,
+      isAnonymous: meta.isAnonymous,
+      providerId: meta.providerId,
+      updatedAt: makeTimestamp(),
+    };
+
+    await writeUserDocPayload(uid, payload, options);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to update user auth metadata:', error);

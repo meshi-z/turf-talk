@@ -1,8 +1,67 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: admins/{adminId}
+// Document ID: Firebase Auth UID of an administrator
+// Access:
+//   - Read: Authenticated user reading their own admin registration document only
+//   - Write: Disabled for all clients (managed exclusively via Admin SDK / Console)
+//
+// Collection: users/{userId}
+// Document ID: Firebase Auth UID of the player
+// Fields:
+//   - uid: string (required, immutable, == userId, 1..128 chars)
+//   - isAnonymous: bool (optional)
+//   - providerId: string (optional, enum: 'anonymous' | 'google.com' | 'twitter.com' | 'offline')
+//   - createdAt: timestamp | string <= 64 chars (optional, immutable once set)
+//   - updatedAt: timestamp (required)
+//   - lastActiveAt: timestamp (optional)
+//   - isDeleted: bool (optional, soft-delete flag)
+//   - deletedAt: string <= 64 chars | null (optional, soft-delete timestamp)
+//   - learnedCount: number (required, 0..1000)
+//   - progressPercent: number (required, 0.0..100.0)
+//   - streakDays: number (required, 0..100000)
+//   - carrotCount: number (required, 0..3)
+//   - currentHorseName: string (required, 1..50 chars)
+//   - currentHorseRoute: string (required, 1..50 chars)
+//   - currentHorseWeek: number (required, 1..4)
+//   - totalRaceWins: number (required, 0..100000)
+//   - totalHallOfFameCount: number (required, 0..10000)
+//   - progressData: map (required, strictly validated UserProgress payload)
+//
+// Collection: phrases/{phraseId}
+// Document ID: Phrase identifier (e.g. dynamic cloud phrase ID)
+// Fields:
+//   - id, situation, phrase, explanation, category, level, type, options,
+//     literalTranslation (optional), isPublished (bool), version (number), updatedAt (timestamp)
+// Access:
+//   - Read: Publicly readable only when isPublished != false (supports where('isPublished', '!=', false));
+//           drafts (isPublished == false) and unfiltered collection reads restricted to admins
+//   - Write: Admins only
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // ヘルパー関数: 管理者権限判定（Custom Claims または admins コレクション登録有無で判定し、個人識別子のハードコードを排除）
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // 認証済みユーザー判定
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // ドキュメント所有者（本人）判定
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 管理者権限判定（Custom Claims または admins コレクション登録有無で判定し、個人識別子のハードコードを排除）
     function isAdmin() {
       return request.auth != null && (
         request.auth.token.admin == true ||
@@ -10,31 +69,220 @@ service cloud.firestore {
       );
     }
 
-    // ヘルパー関数: ユーザー進捗データのバリデーション（改ざん防止）
-    function isValidProgressData(data) {
-      return data.carrotCount is number && data.carrotCount >= 0 && data.carrotCount <= 3
-        && data.streakDays is number && data.streakDays >= 0
+    // 必須フィールド存在チェック
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // 許可フィールドのみで構成されているかチェック（スキーマ汚染防止）
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // 文字列長チェック
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // 配列サイズ上限チェック（DoS・リソース枯渇防止）
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    // 更新時の不変フィールド保護（uid および設定済み createdAt の改ざん・削除防止）
+    function isImmutableUserFieldsUnchanged() {
+      return (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid)
+        && (!('createdAt' in resource.data) || ('createdAt' in request.resource.data && request.resource.data.createdAt == resource.data.createdAt));
+    }
+
+    // ===============================================================
+    // Domain Validators (Create / Update 双方で適用し Update Bypass を防止)
+    // ===============================================================
+
+    // 現役競走馬キャリアデータ（CareerHorse）の厳格検証
+    function isValidCareerHorse(c) {
+      return c is map
+        && hasOnlyAllowedFields(c, [
+          'generation',
+          'name',
+          'color',
+          'routeId',
+          'currentWeek',
+          'weight',
+          'hasTrained',
+          'raceHistory',
+          'learnedPhraseIdsInCareer'
+        ])
+        && hasRequiredFields(c, [
+          'generation',
+          'name',
+          'color',
+          'routeId',
+          'currentWeek',
+          'weight',
+          'hasTrained',
+          'raceHistory',
+          'learnedPhraseIdsInCareer'
+        ])
+        && c.generation is number && c.generation >= 1 && c.generation <= 10000
+        && isValidString(c.name, 1, 50)
+        && isValidString(c.color, 1, 20)
+        && isValidString(c.routeId, 1, 50)
+        && c.currentWeek is number && c.currentWeek >= 1 && c.currentWeek <= 4
+        && c.weight is number && c.weight >= 350 && c.weight <= 650
+        && c.hasTrained is bool
+        && isValidList(c.raceHistory, 20)
+        && isValidList(c.learnedPhraseIdsInCareer, 1000);
+    }
+
+    // クライアント復元用進捗ペイロード（progressData: UserProgress）の厳格検証
+    function isValidProgressPayload(p) {
+      return p is map
+        && hasOnlyAllowedFields(p, [
+          'lastTrainingDate',
+          'streakDays',
+          'condition',
+          'horseName',
+          'horseWeight',
+          'completedToday',
+          'learnedPhraseIds',
+          'lapCount',
+          'lapLearnedPhraseIds',
+          'todayPhraseIds',
+          'todayWoodchipPhraseIds',
+          'completedCoursesToday',
+          'weekdayTrainingDays',
+          'carrotCount',
+          'lastCarrotUsedDate',
+          'currentWeekMonday',
+          'lastRaceWeekMonday',
+          'hasCompletedWeeklyRace',
+          'careerHorse',
+          'hallOfFame',
+          'bookmarkedPhraseIds',
+          'phrasePartners'
+        ])
+        && hasRequiredFields(p, [
+          'lastTrainingDate',
+          'streakDays',
+          'condition',
+          'horseName',
+          'horseWeight',
+          'completedToday',
+          'learnedPhraseIds',
+          'lapCount',
+          'todayPhraseIds',
+          'weekdayTrainingDays',
+          'carrotCount',
+          'careerHorse'
+        ])
+        && (p.lastTrainingDate == null || (p.lastTrainingDate is string && p.lastTrainingDate.size() <= 20))
+        && p.streakDays is number && p.streakDays >= 0 && p.streakDays <= 100000
+        && p.condition is string && p.condition in ['heavy', 'flat', 'up', 'peak']
+        && isValidString(p.horseName, 1, 50)
+        && p.horseWeight is number && p.horseWeight >= 350 && p.horseWeight <= 650
+        && p.completedToday is bool
+        && isValidList(p.learnedPhraseIds, 1000)
+        && p.lapCount is number && p.lapCount >= 1 && p.lapCount <= 10000
+        && isValidList(p.todayPhraseIds, 20)
+        && p.weekdayTrainingDays is number && p.weekdayTrainingDays >= 0 && p.weekdayTrainingDays <= 7
+        && p.carrotCount is number && p.carrotCount >= 0 && p.carrotCount <= 3
+        && isValidCareerHorse(p.careerHorse)
+        && (!('lapLearnedPhraseIds' in p) || isValidList(p.lapLearnedPhraseIds, 1000))
+        && (!('todayWoodchipPhraseIds' in p) || isValidList(p.todayWoodchipPhraseIds, 20))
+        && (!('completedCoursesToday' in p) || isValidList(p.completedCoursesToday, 10))
+        && (!('lastCarrotUsedDate' in p) || p.lastCarrotUsedDate == null || (p.lastCarrotUsedDate is string && p.lastCarrotUsedDate.size() <= 20))
+        && (!('currentWeekMonday' in p) || p.currentWeekMonday == null || (p.currentWeekMonday is string && p.currentWeekMonday.size() <= 20))
+        && (!('lastRaceWeekMonday' in p) || p.lastRaceWeekMonday == null || (p.lastRaceWeekMonday is string && p.lastRaceWeekMonday.size() <= 20))
+        && (!('hasCompletedWeeklyRace' in p) || p.hasCompletedWeeklyRace is bool)
+        && (!('hallOfFame' in p) || isValidList(p.hallOfFame, 500))
+        && (!('bookmarkedPhraseIds' in p) || isValidList(p.bookmarkedPhraseIds, 1000))
+        && (!('phrasePartners' in p) || (p.phrasePartners is map && p.phrasePartners.size() <= 1000));
+    }
+
+    // ユーザードキュメント全体（users/{userId}）のスキーマ・型・境界値検証
+    function isValidUserDocument(data, userId) {
+      return hasOnlyAllowedFields(data, [
+          'uid',
+          'isAnonymous',
+          'providerId',
+          'createdAt',
+          'updatedAt',
+          'lastActiveAt',
+          'isDeleted',
+          'deletedAt',
+          'learnedCount',
+          'progressPercent',
+          'streakDays',
+          'carrotCount',
+          'currentHorseName',
+          'currentHorseRoute',
+          'currentHorseWeek',
+          'totalRaceWins',
+          'totalHallOfFameCount',
+          'progressData'
+        ])
+        && hasRequiredFields(data, [
+          'uid',
+          'updatedAt',
+          'learnedCount',
+          'progressPercent',
+          'streakDays',
+          'carrotCount',
+          'currentHorseName',
+          'currentHorseRoute',
+          'currentHorseWeek',
+          'totalRaceWins',
+          'totalHallOfFameCount',
+          'progressData'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.updatedAt is timestamp
+        && data.carrotCount is number && data.carrotCount >= 0 && data.carrotCount <= 3
+        && data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 100000
         && data.learnedCount is number && data.learnedCount >= 0 && data.learnedCount <= 1000
         && data.currentHorseWeek is number && data.currentHorseWeek >= 1 && data.currentHorseWeek <= 4
-        && (data.progressPercent is number || data.progressPercent is float) && data.progressPercent >= 0.0 && data.progressPercent <= 100.0;
+        && data.progressPercent is number && data.progressPercent >= 0.0 && data.progressPercent <= 100.0
+        && isValidString(data.currentHorseName, 1, 50)
+        && isValidString(data.currentHorseRoute, 1, 50)
+        && data.totalRaceWins is number && data.totalRaceWins >= 0 && data.totalRaceWins <= 100000
+        && data.totalHallOfFameCount is number && data.totalHallOfFameCount >= 0 && data.totalHallOfFameCount <= 10000
+        && (!('isAnonymous' in data) || data.isAnonymous is bool)
+        && (!('providerId' in data) || (data.providerId is string && data.providerId in ['anonymous', 'google.com', 'twitter.com', 'offline']))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('deletedAt' in data) || data.deletedAt == null || (data.deletedAt is string && data.deletedAt.size() <= 64))
+        && isValidProgressPayload(data.progressData);
     }
+
+    // ===============================================================
+    // Collection Security Rules
+    // ===============================================================
 
     // 管理者マスター: 本人のみ自身の登録有無を参照可能、クライアントからの書き込みは完全禁止（コンソール・管理SDKのみ）
     match /admins/{adminId} {
-      allow read: if request.auth != null && request.auth.uid == adminId;
+      allow read: if isAuthenticated() && request.auth.uid == adminId;
       allow write: if false;
     }
 
-    // ユーザー進捗ドキュメント: 本人のみ読み書き可能（管理者は全件読み取り可能）
+    // ユーザー進捗ドキュメント: 本人のみ厳格バリデーション付きで作成・更新可能（物理削除は管理者のみ、クライアントは論理削除を使用）
     match /users/{userId} {
-      allow read: if (request.auth != null && request.auth.uid == userId) || isAdmin();
-      allow write: if (request.auth != null && request.auth.uid == userId && isValidProgressData(request.resource.data)) || isAdmin();
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if (isOwner(userId) && isValidUserDocument(request.resource.data, userId)) || isAdmin();
+      allow update: if (isOwner(userId) && isValidUserDocument(request.resource.data, userId) && isImmutableUserFieldsUnchanged()) || isAdmin();
+      allow delete: if isAdmin();
     }
 
-    // フレーズマスター: 全員読み取り可能、管理者のみ書き込み可能
+    // フレーズマスター: 公開済みフレーズ（isPublished != false）のみ一般読み取り可能、下書き閲覧および書き込みは管理者のみ
     match /phrases/{phraseId} {
-      allow read: if true;
+      allow read: if resource.data.isPublished != false || isAdmin();
       allow write: if isAdmin();
+    }
+
+    // デフォルト拒否: 未定義のコレクション・ドキュメントへのアクセスをすべて遮断
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
