@@ -29,7 +29,10 @@ user_progress_summary AS (
       ROUND(CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) * 100.0 / m.total_questions, 1)
     ) AS progress_percent,
     m.total_questions - CAST(JSON_VALUE(data, '$.learnedCount') AS INT64) AS remaining_count,
-    TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt')) AS last_active_at,
+    COALESCE(
+      SAFE.TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt')),
+      TIMESTAMP_SECONDS(SAFE_CAST(JSON_VALUE(data, '$.lastActiveAt._seconds') AS INT64))
+    ) AS last_active_at,
     BOOLEAN(JSON_VALUE(data, '$.isDeleted')) AS is_deleted
   FROM
     `turftalk_production.firestore_users_raw_latest`
@@ -143,8 +146,20 @@ ORDER BY
 WITH user_activity AS (
   SELECT
     document_name AS user_id,
-    DATE(TIMESTAMP(JSON_VALUE(data, '$.createdAt'))) AS signup_date,
-    DATE(TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt'))) AS last_active_date,
+    DATE(
+      COALESCE(
+        SAFE.TIMESTAMP(JSON_VALUE(data, '$.createdAt')),
+        TIMESTAMP_SECONDS(SAFE_CAST(JSON_VALUE(data, '$.createdAt._seconds') AS INT64))
+      ),
+      'Asia/Tokyo'
+    ) AS signup_date,
+    DATE(
+      COALESCE(
+        SAFE.TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt')),
+        TIMESTAMP_SECONDS(SAFE_CAST(JSON_VALUE(data, '$.lastActiveAt._seconds') AS INT64))
+      ),
+      'Asia/Tokyo'
+    ) AS last_active_date,
     CAST(JSON_VALUE(data, '$.streakDays') AS INT64) AS streak_days,
     CAST(JSON_VALUE(data, '$.carrotCount') AS INT64) AS carrot_count
   FROM
@@ -163,6 +178,8 @@ cohort_summary AS (
     ROUND(AVG(carrot_count), 2) AS avg_carrot_count
   FROM
     user_activity
+  WHERE
+    signup_date IS NOT NULL
   GROUP BY
     signup_date
 )

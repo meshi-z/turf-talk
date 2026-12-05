@@ -104,6 +104,9 @@ describe('BigQuery SQL queries verification (analytics-queries.sql)', () => {
 
     // 3. ユーザー継続率 (リテンション)
     assert.ok(sqlContent.includes('3. ユーザー継続率（リテンション） ＆ ストリーク分析'));
+    assert.ok(sqlContent.includes('$.createdAt._seconds'));
+    assert.ok(sqlContent.includes("'Asia/Tokyo'"));
+    assert.ok(sqlContent.includes('signup_date IS NOT NULL'));
     assert.ok(sqlContent.includes('day_1_retention_percent'));
     assert.ok(sqlContent.includes('day_7_retention_percent'));
     assert.ok(sqlContent.includes('day_30_retention_percent'));

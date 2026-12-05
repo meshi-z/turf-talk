@@ -107,12 +107,12 @@ describe('User document parser (parseUserDocumentToAdminSummary)', () => {
     assert.ok(parsed.createdAtText.includes('2026-10-01'));
   });
 
-  test('fills safe defaults for missing or partial payload', () => {
+  test('fills safe defaults for missing or partial payload (treats missing isAnonymous without social provider as guest)', () => {
     const emptyDoc = {};
     const parsed = parseUserDocumentToAdminSummary('fallback-uid', emptyDoc);
 
     assert.equal(parsed.uid, 'fallback-uid');
-    assert.equal(parsed.isAnonymous, false);
+    assert.equal(parsed.isAnonymous, true);
     assert.equal(parsed.providerId, 'anonymous');
     assert.equal(parsed.currentHorseName, '未設定');
     assert.equal(parsed.currentHorseRoute, 'classic');
@@ -120,6 +120,49 @@ describe('User document parser (parseUserDocumentToAdminSummary)', () => {
     assert.equal(parsed.progressPercent, 0);
     assert.equal(parsed.streakDays, 0);
     assert.equal(parsed.isDeleted, false);
+    assert.equal(parsed.createdAtText, '-');
+  });
+
+  test('infers isAnonymous safely from providerId when isAnonymous field is missing (Issue #163)', () => {
+    const legacyGuest = parseUserDocumentToAdminSummary('legacy-guest', {
+      providerId: 'anonymous',
+    });
+    assert.equal(legacyGuest.isAnonymous, true);
+    assert.equal(legacyGuest.providerId, 'anonymous');
+
+    const offlineGuest = parseUserDocumentToAdminSummary('offline-guest', {
+      providerId: 'offline',
+    });
+    assert.equal(offlineGuest.isAnonymous, true);
+    assert.equal(offlineGuest.providerId, 'offline');
+
+    const legacyGoogle = parseUserDocumentToAdminSummary('legacy-google', {
+      providerId: 'google.com',
+    });
+    assert.equal(legacyGoogle.isAnonymous, false);
+    assert.equal(legacyGoogle.providerId, 'google.com');
+
+    const legacyTwitter = parseUserDocumentToAdminSummary('legacy-twitter', {
+      providerId: 'twitter.com',
+    });
+    assert.equal(legacyTwitter.isAnonymous, false);
+    assert.equal(legacyTwitter.providerId, 'twitter.com');
+
+    const unlinkedMismatch = parseUserDocumentToAdminSummary('unlinked-mismatch', {
+      isAnonymous: false,
+      providerId: 'anonymous',
+    });
+    assert.equal(unlinkedMismatch.isAnonymous, true);
+    assert.equal(unlinkedMismatch.providerId, 'anonymous');
+
+    // Legacy guest / unlinked docs must NOT inflate ssoLinkRatePercent or contradict provider breakdown
+    const insights = calculateAdminInsights(
+      [legacyGuest, offlineGuest, unlinkedMismatch, legacyGoogle],
+      120
+    );
+    assert.equal(insights.totalUsers, 4);
+    assert.equal(insights.linkedUsers, 1);
+    assert.equal(insights.ssoLinkRatePercent, 25);
   });
 
   test('retains soft delete flag and timestamp accurately', () => {

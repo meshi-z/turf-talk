@@ -8,6 +8,7 @@ import {
   markAccountDeletedInFirestore,
   restoreAccountInFirestore,
   updateUserAuthMetaInFirestore,
+  shouldSyncUserAuthMeta,
   normalizeUserProgress,
   shouldSkipCloudSave,
   createInitialUserProgress,
@@ -424,6 +425,7 @@ describe('Auth metadata & initial user document creation consistency (Issue #162
     assert.strictEqual(payload.uid, 'new_google_uid_162');
     assert.strictEqual(payload.isAnonymous, false);
     assert.strictEqual(payload.providerId, 'google.com');
+    assert.strictEqual(payload.createdAt, 'SERVER_TS');
     assert.strictEqual(typeof payload.carrotCount, 'number');
     assert.strictEqual(typeof payload.streakDays, 'number');
     assert.strictEqual(typeof payload.learnedCount, 'number');
@@ -576,5 +578,217 @@ describe('Auth metadata & initial user document creation consistency (Issue #162
     assert.strictEqual(second.streakDays, 10);
     assert.strictEqual(second.carrotCount, 0);
     assert.strictEqual(second.lastCarrotUsedDate, today);
+  });
+});
+
+describe('User registration timestamp (createdAt) & auth metadata persistence (Issue #163)', () => {
+  test('saveUserProgressToFirestore writes createdAt and auth meta on initial create, skips redundant reads, and preserves createdAt on updates', async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const capturedCalls: Array<{
+      payload: Record<string, unknown>;
+      mergeFields: string[];
+    }> = [];
+    let readCount = 0;
+    let tsCounter = 0;
+
+    const deps = {
+      isConfigured: () => true,
+      readDoc: async (uid: string) => {
+        readCount += 1;
+        const doc = store.get(uid);
+        return doc ? { exists: true, data: { ...doc } } : { exists: false };
+      },
+      writeDoc: async (uid: string, payload: Record<string, unknown>, mergeFields: string[]) => {
+        capturedCalls.push({ payload: { ...payload }, mergeFields: [...mergeFields] });
+        const prev = store.get(uid) ?? {};
+        const next = { ...prev };
+        for (const field of mergeFields) {
+          next[field] = payload[field];
+        }
+        store.set(uid, next);
+      },
+      createTimestamp: () => {
+        tsCounter += 1;
+        return `SERVER_TS_${tsCounter}`;
+      },
+    };
+
+    const initialProgress = createInitialUserProgress('2026-12-05');
+
+    // 1. 新規ゲストの初回保存: createdAt が1度だけ付与され、isAnonymous: true / providerId: 'anonymous' が記録される
+    const firstOk = await saveUserProgressToFirestore(
+      'guest_uid_163',
+      initialProgress,
+      { isAnonymous: true, providerId: 'anonymous' },
+      undefined,
+      deps
+    );
+    assert.strictEqual(firstOk, true);
+    assert.strictEqual(readCount, 1);
+    assert.strictEqual(capturedCalls.length, 1);
+    assert.ok(capturedCalls[0].mergeFields.includes('createdAt'));
+    assert.strictEqual(capturedCalls[0].payload.createdAt, 'SERVER_TS_3');
+    assert.strictEqual(capturedCalls[0].payload.isAnonymous, true);
+    assert.strictEqual(capturedCalls[0].payload.providerId, 'anonymous');
+
+    const initialCreatedAt = store.get('guest_uid_163')?.createdAt;
+    assert.strictEqual(initialCreatedAt, 'SERVER_TS_3');
+
+    // 2. 2回目の更新（Google連携後の調教完了）: getDoc を再実行せず、createdAt も payload / mergeFields に含めない
+    const nextProgress: UserProgress = {
+      ...initialProgress,
+      learnedPhraseIds: ['p1', 'p2', 'p3'],
+      streakDays: 1,
+    };
+    const secondOk = await saveUserProgressToFirestore(
+      'guest_uid_163',
+      nextProgress,
+      { isAnonymous: false, providerId: 'google.com' },
+      undefined,
+      deps
+    );
+    assert.strictEqual(secondOk, true);
+    assert.strictEqual(readCount, 1);
+    assert.strictEqual(capturedCalls.length, 2);
+    assert.strictEqual('createdAt' in capturedCalls[1].payload, false);
+    assert.strictEqual(capturedCalls[1].mergeFields.includes('createdAt'), false);
+    assert.strictEqual(capturedCalls[1].payload.isAnonymous, false);
+    assert.strictEqual(capturedCalls[1].payload.providerId, 'google.com');
+
+    const updatedDoc = store.get('guest_uid_163')!;
+    assert.strictEqual(updatedDoc.createdAt, initialCreatedAt);
+    assert.strictEqual(updatedDoc.isAnonymous, false);
+    assert.strictEqual(updatedDoc.providerId, 'google.com');
+    assert.strictEqual(updatedDoc.learnedCount, 3);
+  });
+
+  test('saveUserProgressToFirestore does not fabricate createdAt when updating an existing legacy doc without createdAt', async () => {
+    let writtenPayload: Record<string, unknown> | null = null;
+    let writtenMergeFields: string[] = [];
+
+    const ok = await saveUserProgressToFirestore(
+      'legacy_no_created_at_uid_163',
+      createInitialUserProgress('2026-12-05'),
+      { isAnonymous: true, providerId: 'anonymous' },
+      undefined,
+      {
+        isConfigured: () => true,
+        readDoc: async () => ({
+          exists: true,
+          data: { uid: 'legacy_no_created_at_uid_163', streakDays: 5 },
+        }),
+        writeDoc: async (_uid, payload, mergeFields) => {
+          writtenPayload = { ...payload };
+          writtenMergeFields = [...mergeFields];
+        },
+        createTimestamp: () => 'FAKE_TODAY_TS',
+      }
+    );
+
+    assert.strictEqual(ok, true);
+    assert.ok(writtenPayload !== null);
+    assert.strictEqual('createdAt' in (writtenPayload as Record<string, unknown>), false);
+    assert.strictEqual(writtenMergeFields.includes('createdAt'), false);
+  });
+
+  test('concurrent initial saves for the same UID serialize cleanly so createdAt is only sent once', async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const capturedMergeFields: string[][] = [];
+    let counter = 0;
+
+    const deps = {
+      isConfigured: () => true,
+      readDoc: async (uid: string) => {
+        await new Promise((r) => setTimeout(r, 5));
+        const doc = store.get(uid);
+        return doc ? { exists: true, data: { ...doc } } : { exists: false };
+      },
+      writeDoc: async (uid: string, payload: Record<string, unknown>, mergeFields: string[]) => {
+        await new Promise((r) => setTimeout(r, 5));
+        capturedMergeFields.push([...mergeFields]);
+        const prev = store.get(uid) ?? {};
+        const next = { ...prev };
+        for (const field of mergeFields) {
+          next[field] = payload[field];
+        }
+        store.set(uid, next);
+      },
+      createTimestamp: () => `TS_${++counter}`,
+    };
+
+    const progress = createInitialUserProgress('2026-12-05');
+    const [res1, res2] = await Promise.all([
+      saveUserProgressToFirestore(
+        'race_uid_163',
+        progress,
+        { isAnonymous: true, providerId: 'anonymous' },
+        undefined,
+        deps
+      ),
+      saveUserProgressToFirestore(
+        'race_uid_163',
+        { ...progress, streakDays: 1 },
+        { isAnonymous: true, providerId: 'anonymous' },
+        undefined,
+        deps
+      ),
+    ]);
+
+    assert.strictEqual(res1, true);
+    assert.strictEqual(res2, true);
+    assert.strictEqual(capturedMergeFields.length, 2);
+    assert.strictEqual(capturedMergeFields[0].includes('createdAt'), true);
+    assert.strictEqual(capturedMergeFields[1].includes('createdAt'), false);
+    assert.strictEqual(store.get('race_uid_163')?.streakDays, 1);
+  });
+
+  test('shouldSyncUserAuthMeta detects missing or outdated auth metadata while ignoring matching or offline state', () => {
+    // クラウド側に未記録（undefined）の場合は同期が必要
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: undefined, providerId: undefined },
+        { isAnonymous: true, providerId: 'anonymous' }
+      ),
+      true
+    );
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: undefined, providerId: undefined },
+        { isAnonymous: false, providerId: 'google.com' }
+      ),
+      true
+    );
+
+    // 連携昇格・解除で状態が変わった場合は同期が必要
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: true, providerId: 'anonymous' },
+        { isAnonymous: false, providerId: 'twitter.com' }
+      ),
+      true
+    );
+
+    // 一致している場合やオフラインモードでは不要な書き込みを行わない
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: true, providerId: 'anonymous' },
+        { isAnonymous: true, providerId: 'anonymous' }
+      ),
+      false
+    );
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: false, providerId: 'google.com' },
+        { isAnonymous: false, providerId: 'google.com' }
+      ),
+      false
+    );
+    assert.strictEqual(
+      shouldSyncUserAuthMeta(
+        { isAnonymous: undefined, providerId: undefined },
+        { isAnonymous: true, providerId: 'offline' }
+      ),
+      false
+    );
   });
 });
