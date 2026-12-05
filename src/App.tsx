@@ -28,6 +28,7 @@ import {
 } from './lib/dailyRotation';
 import { selectRaceQuestions } from './lib/raceMode';
 import { getCurrentWeekRaceInfo, type CareerRaceAdvanceResult } from './lib/careerCycle';
+import type { RaceFeedback } from './lib/conditionBonus';
 import { soundManager } from './lib/sound';
 import { hasSeenHelpGuide, markHelpGuideSeen } from './lib/helpGuide';
 import { isAdminUser } from './lib/adminService';
@@ -108,6 +109,7 @@ export function App() {
   const [raceRemainingReserves, setRaceRemainingReserves] = useState<number>(0);
   const [raceCarrotReward, setRaceCarrotReward] = useState<number>(0);
   const [lastCareerAdvance, setLastCareerAdvance] = useState<CareerRaceAdvanceResult | null>(null);
+  const [lastRaceFeedback, setLastRaceFeedback] = useState<RaceFeedback | null>(null);
 
   // 今日の調教セッション用（日付シードと履修履歴から日替わり選出 & 選択肢シャッフル）
   const [sessionQuestions, setSessionQuestions] = useState<PhraseItem[]>(() => {
@@ -239,6 +241,7 @@ export function App() {
     setRaceRemainingReserves(0);
     setRaceCarrotReward(0);
     setLastCareerAdvance(null);
+    setLastRaceFeedback(null);
   } else if (activeAppUserId === null && user?.uid) {
     setActiveAppUserId(user.uid);
   }
@@ -258,6 +261,7 @@ export function App() {
     setRaceRemainingReserves(conditionTier.hintCount);
     setRaceCarrotReward(0);
     setLastCareerAdvance(null);
+    setLastRaceFeedback(null);
     setCurrentScreen('race');
   };
 
@@ -280,6 +284,7 @@ export function App() {
       const result = markRaceCompleted(raceScore, raceRemainingReserves);
       setRaceCarrotReward(result.carrotBonus.addedCarrots);
       setLastCareerAdvance(result.careerAdvance);
+      setLastRaceFeedback(result.feedback);
       setCurrentScreen('race-result');
     }
   };
@@ -390,6 +395,7 @@ export function App() {
               answeredHistory={raceAnsweredHistory}
               addedCarrots={raceCarrotReward}
               careerAdvance={lastCareerAdvance}
+              raceFeedback={lastRaceFeedback}
               onGoHome={handleGoHome}
               onProceedToRetirement={() => setCurrentScreen('retirement')}
             />
@@ -401,6 +407,7 @@ export function App() {
               onConfirmNextGeneration={(nextConfig) => {
                 retireCurrentHorse(nextConfig);
                 setLastCareerAdvance(null);
+                setLastRaceFeedback(null);
                 setCurrentScreen('home');
               }}
               onBackToHome={handleGoHome}

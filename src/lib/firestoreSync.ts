@@ -6,7 +6,7 @@ import {
   isWeeklyRaceCompletedForWeek,
 } from './logicalDate.ts';
 import { evaluateStreakWithCarrotRescue } from './carrotBonus.ts';
-import { MAX_WEEKLY_TRAINING_DAYS } from './conditionBonus.ts';
+import { MAX_WEEKLY_TRAINING_DAYS, getConditionFromDays } from './conditionBonus.ts';
 import { createDefaultCareerHorse, migrateToCareerHorse } from './careerCycle.ts';
 import { validateAndSanitizeProgress } from './securityValidator.ts';
 import { getMergedPhrases } from './phraseSync.ts';
@@ -171,11 +171,19 @@ export function normalizeUserProgress(
       ? []
       : uniqueRawLearnedIds;
 
+  const initialWeekTier = getConditionFromDays(0);
+  const restoredHorse = isNewWeek
+    ? { ...migratedHorse, weight: initialWeekTier.baseWeight }
+    : migratedHorse;
+
   return validateAndSanitizeProgress({
     ...defaultProgress,
     ...raw,
-    horseName: migratedHorse.name,
-    horseWeight: migratedHorse.weight,
+    condition: isNewWeek
+      ? initialWeekTier.condition
+      : (raw.condition ?? defaultProgress.condition),
+    horseName: restoredHorse.name,
+    horseWeight: restoredHorse.weight,
     streakDays: evalResult.streakDays,
     carrotCount: evalResult.carrotCount,
     lastCarrotUsedDate: evalResult.rescuedByCarrot ? today : raw.lastCarrotUsedDate ?? null,
@@ -196,7 +204,7 @@ export function normalizeUserProgress(
     currentWeekMonday: todayMonday,
     lastRaceWeekMonday,
     hasCompletedWeeklyRace: completedWeeklyRace,
-    careerHorse: migratedHorse,
+    careerHorse: restoredHorse,
     hallOfFame: Array.isArray(raw.hallOfFame) ? raw.hallOfFame : [],
     bookmarkedPhraseIds: Array.isArray(raw.bookmarkedPhraseIds) ? raw.bookmarkedPhraseIds : [],
     phrasePartners: safePhrasePartners,
