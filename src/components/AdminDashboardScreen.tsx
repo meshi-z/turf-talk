@@ -1,9 +1,13 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   calculateAdminInsights,
+  DEFAULT_ADMIN_USERS_PAGE_SIZE,
   fetchAllCloudPhrasesForAdmin,
-  fetchAllUsersForAdmin,
+  fetchDeletedUsersForAdmin,
+  fetchUserByUidForAdmin,
+  fetchUsersPageForAdmin,
   getRouteLabel,
+  mergeAdminUserPages,
   resolveEffectiveUserProgressPercent,
   restoreUserAccountByAdmin,
   saveCloudPhraseByAdmin,
@@ -43,6 +47,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('analytics');
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [nextUsersCursor, setNextUsersCursor] = useState<unknown | null>(null);
+  const [hasMoreUsers, setHasMoreUsers] = useState<boolean>(false);
+  const [isLoadingMoreUsers, setIsLoadingMoreUsers] = useState<boolean>(false);
+  const [isSearchingCloudUid, setIsSearchingCloudUid] = useState<boolean>(false);
+  const hasLoadedDeletedUsersRef = useRef<boolean>(false);
+  const searchedCloudUidsRef = useRef<Set<string>>(new Set());
   const [cloudPhrases, setCloudPhrases] = useState<AdminCloudPhrase[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -75,12 +85,16 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
+    hasLoadedDeletedUsersRef.current = false;
+    searchedCloudUidsRef.current.clear();
     try {
-      const [userData, phraseData] = await Promise.all([
-        fetchAllUsersForAdmin(),
+      const [userPage, phraseData] = await Promise.all([
+        fetchUsersPageForAdmin({ pageSize: DEFAULT_ADMIN_USERS_PAGE_SIZE }),
         fetchAllCloudPhrasesForAdmin(),
       ]);
-      setUsers(userData);
+      setUsers(userPage.users);
+      setNextUsersCursor(userPage.nextCursor);
+      setHasMoreUsers(userPage.hasMore);
       setCloudPhrases(phraseData);
     } catch (e) {
       console.warn('[AdminDashboard] Failed to load dashboard data:', e);
@@ -89,9 +103,54 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
     }
   }, []);
 
+  const handleLoadMoreUsers = async () => {
+    if (!hasMoreUsers || isLoadingMoreUsers || nextUsersCursor === null) return;
+    setIsLoadingMoreUsers(true);
+    try {
+      const nextPage = await fetchUsersPageForAdmin({
+        pageSize: DEFAULT_ADMIN_USERS_PAGE_SIZE,
+        cursor: nextUsersCursor,
+      });
+      setUsers((prev) => mergeAdminUserPages(prev, nextPage.users));
+      setNextUsersCursor(nextPage.nextCursor);
+      setHasMoreUsers(nextPage.hasMore);
+    } catch (e) {
+      console.warn('[AdminDashboard] Failed to load more users:', e);
+      showFeedback('追加ユーザーの読み込みに失敗しました', 'error');
+    } finally {
+      setIsLoadingMoreUsers(false);
+    }
+  };
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // 「退会済」フィルター選択時、上位200件から漏れた過去の退会ユーザーも復元できるようクラウドから取得して統合する
+  useEffect(() => {
+    if (filterStatus !== 'deleted' || hasLoadedDeletedUsersRef.current) return;
+    hasLoadedDeletedUsersRef.current = true;
+    void fetchDeletedUsersForAdmin(DEFAULT_ADMIN_USERS_PAGE_SIZE).then((deletedList) => {
+      if (deletedList.length > 0) {
+        setUsers((prev) => mergeAdminUserPages(prev, deletedList));
+      }
+    });
+  }, [filterStatus]);
+
+  const handleLookupUidDirectly = useCallback(async (rawQuery: string) => {
+    const candidateUid = rawQuery.trim();
+    if (!candidateUid || /[\s/]/.test(candidateUid)) return;
+    setIsSearchingCloudUid(true);
+    searchedCloudUidsRef.current.add(candidateUid);
+    try {
+      const found = await fetchUserByUidForAdmin(candidateUid);
+      if (found) {
+        setUsers((prev) => mergeAdminUserPages(prev, [found]));
+      }
+    } finally {
+      setIsSearchingCloudUid(false);
+    }
+  }, []);
 
   const handleCopyUid = (uid: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -245,6 +304,24 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
       });
   }, [users, filterStatus, searchQuery, sortField]);
 
+  // 手元の読込済一覧に該当がない場合、UIDの完全一致としてクラウドから1件直接検索（デバウンス＆同一UID再検索防止付き）
+  useEffect(() => {
+    const candidateUid = searchQuery.trim();
+    if (
+      activeTab !== 'users' ||
+      candidateUid.length < 6 ||
+      /[\s/]/.test(candidateUid) ||
+      filteredUsers.length > 0 ||
+      searchedCloudUidsRef.current.has(candidateUid)
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void handleLookupUidDirectly(candidateUid);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [activeTab, searchQuery, filteredUsers.length, handleLookupUidDirectly]);
+
   return (
     <div className="flex-1 flex flex-col bg-[#FAF8F3] min-h-screen text-stone-900 pb-16">
       {/* 画面ヘッダー */}
@@ -301,7 +378,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
               : 'text-[#C8D8CE] hover:text-white hover:bg-[#164631]/60'
           }`}
         >
-          👥 ユーザー管理 ({insights.totalUsers})
+          👥 ユーザー管理 ({insights.totalUsers}
+          {hasMoreUsers ? '+' : ''})
         </button>
         <button
           type="button"
@@ -333,9 +411,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         {/* 共通KPIサマリーグリッド */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="bg-white border border-[#D8CEBE] rounded p-2.5 shadow-xs">
-            <span className="text-[10px] text-stone-700 font-bold block">総ユーザー数</span>
+            <span className="text-[10px] text-stone-700 font-bold block">
+              {hasMoreUsers ? '読込済ユーザー数' : '総ユーザー数'}
+            </span>
             <div className="text-lg font-bold font-racing-num text-[#071D13] mt-0.5">
-              {insights.totalUsers}{' '}
+              {insights.totalUsers}
+              {hasMoreUsers ? '+' : ''}{' '}
               <span className="text-[11px] font-normal text-stone-700">人</span>
             </div>
             <span className="text-[10px] text-stone-600">
@@ -375,6 +456,27 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             </span>
           </div>
         </div>
+
+        {/* ページネーション通知バー（未読込の続きがある場合） */}
+        {hasMoreUsers && (
+          <div className="bg-[#FAF8F3] border border-[#D8CEBE] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-stone-700">
+              Firestore 読取枠保護のため、最終アクセス順で最新{' '}
+              <strong className="font-racing-num text-[#071D13]">{users.length}</strong>{' '}
+              件を読み込んでいます。
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleLoadMoreUsers()}
+              disabled={isLoadingMoreUsers}
+              className="bg-[#0D3322] hover:bg-[#164631] text-[#FAF8F3] text-xs font-bold px-3 py-1.5 rounded border border-[#C59B27]/50 transition disabled:opacity-50"
+            >
+              {isLoadingMoreUsers
+                ? '追加読込中...'
+                : `さらに ${DEFAULT_ADMIN_USERS_PAGE_SIZE} 件読み込む`}
+            </button>
+          </div>
+        )}
 
         {/* ============================================================
             TAB 1: 📊 分析・インサイト
@@ -426,7 +528,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   📈 問題消化率の分布（ヒストグラム）
                 </h3>
                 <span className="text-[10px] text-stone-600">
-                  全 {insights.totalUsers} ユーザー
+                  {hasMoreUsers
+                    ? `読込済 ${insights.totalUsers}+ ユーザー`
+                    : `全 ${insights.totalUsers} ユーザー`}
                 </span>
               </div>
               <div className="space-y-2">
@@ -572,11 +676,27 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
-                  placeholder="UID・愛馬名・プロバイダー・路線で検索..."
+                  placeholder="UID・愛馬名・プロバイダー・路線で検索（UID完全一致は全件から直接検索）..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchQuery.trim()) {
+                      e.preventDefault();
+                      void handleLookupUidDirectly(searchQuery);
+                    }
+                  }}
                   className="flex-1 bg-[#FAF8F3] border border-[#D8CEBE] rounded px-3 py-1.5 text-xs focus:outline-hidden focus:border-[#0D3322]"
                 />
+                {searchQuery.trim() !== '' && !/[\s/]/.test(searchQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLookupUidDirectly(searchQuery)}
+                    disabled={isSearchingCloudUid}
+                    className="bg-[#0D3322] hover:bg-[#164631] text-[#FAF8F3] text-xs font-bold px-3 py-1.5 rounded border border-[#C59B27]/50 transition disabled:opacity-50 shrink-0"
+                  >
+                    {isSearchingCloudUid ? 'UID検索中...' : '🔍 UID直接検索'}
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#ECE6D8] text-xs">
@@ -768,6 +888,21 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                     </div>
                   );
                 })
+              )}
+
+              {hasMoreUsers && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreUsers()}
+                    disabled={isLoadingMoreUsers}
+                    className="bg-white hover:bg-[#FAF8F3] text-[#071D13] text-xs font-bold px-4 py-2 rounded-lg border border-[#D8CEBE] shadow-xs transition disabled:opacity-50"
+                  >
+                    {isLoadingMoreUsers
+                      ? '追加ユーザーを読み込み中...'
+                      : `さらに ${DEFAULT_ADMIN_USERS_PAGE_SIZE} 件のユーザーを読み込む`}
+                  </button>
+                </div>
               )}
             </div>
           </div>
