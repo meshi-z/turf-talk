@@ -975,3 +975,50 @@ describe('Free-tier write deferral & duplicate read elimination (Issue #164)', (
     controller.dispose();
   });
 });
+
+describe('Post-race horse weight & condition persistence across reload and week rollover (Issue #165)', () => {
+  test('normalizeUserProgress preserves post-race weight (-4kg) and peak condition within the same week, and resets on Monday rollover', () => {
+    const saturday = '2026-12-05'; // 論理週月曜: 2026-11-30
+    const postRaceSaved: Partial<UserProgress> = {
+      lastTrainingDate: '2026-12-03',
+      streakDays: 3,
+      condition: 'peak',
+      horseName: 'ターフスター',
+      horseWeight: 480,
+      completedToday: false,
+      weekdayTrainingDays: 3,
+      currentWeekMonday: '2026-11-30',
+      lastRaceWeekMonday: '2026-11-30',
+      hasCompletedWeeklyRace: true,
+      careerHorse: {
+        generation: 1,
+        name: 'ターフスター',
+        color: '鹿毛',
+        routeId: 'classic-colt',
+        currentWeek: 2,
+        weight: 480,
+        hasTrained: true,
+        raceHistory: [{ week: 1, raceName: 'メイクデビュー', score: 5, placementText: '1着 🥇 (優勝)' }],
+        learnedPhraseIdsInCareer: ['p1', 'p2', 'p3'],
+      },
+    };
+
+    // 同週末（日曜）のリロード・クラウド同期時は 480kg / peak が維持されること
+    const sameWeekendReloaded = normalizeUserProgress(postRaceSaved, undefined, '2026-12-06');
+    assert.strictEqual(sameWeekendReloaded.horseWeight, 480);
+    assert.strictEqual(sameWeekendReloaded.careerHorse.weight, 480);
+    assert.strictEqual(sameWeekendReloaded.condition, 'peak');
+    assert.strictEqual(sameWeekendReloaded.weekdayTrainingDays, 3);
+    assert.strictEqual(sameWeekendReloaded.hasCompletedWeeklyRace, true);
+
+    // 翌週月曜（2026-12-07）の週替わり時は 0日・500kg・heavy へリセットされること
+    const nextWeekMondayReloaded = normalizeUserProgress(sameWeekendReloaded, undefined, '2026-12-07');
+    assert.strictEqual(nextWeekMondayReloaded.weekdayTrainingDays, 0);
+    assert.strictEqual(nextWeekMondayReloaded.horseWeight, 500);
+    assert.strictEqual(nextWeekMondayReloaded.careerHorse.weight, 500);
+    assert.strictEqual(nextWeekMondayReloaded.condition, 'heavy');
+    assert.strictEqual(nextWeekMondayReloaded.hasCompletedWeeklyRace, false);
+    assert.strictEqual(nextWeekMondayReloaded.currentWeekMonday, '2026-12-07');
+    assert.strictEqual(saturday, '2026-12-05');
+  });
+});

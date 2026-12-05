@@ -133,3 +133,103 @@ export function calculateRaceFeedback(
     comment,
   };
 }
+
+const CONDITION_RANK: Record<HorseCondition, number> = {
+  heavy: 0,
+  flat: 1,
+  up: 2,
+  peak: 3,
+};
+
+export interface EffectiveHorseStatusInput {
+  savedCondition: HorseCondition;
+  savedWeight: number;
+  weekdayTrainingDays: number;
+  isSameWeek: boolean;
+  hasCompletedWeeklyRace: boolean;
+  hasTrained: boolean;
+  debugWeekdayDays: number | null;
+  debugDayOfWeek: number | null;
+  simulatedWeekdayDays?: number;
+}
+
+export interface EffectiveHorseStatus {
+  condition: HorseCondition;
+  horseWeight: number;
+}
+
+/**
+ * ホーム画面・レース出走時に使用する愛馬の実効コンディション・馬体重を解決する
+ * - debugWeekdayDays が手動指定されている場合はそのシミュレーション値を最優先
+ * - debugDayOfWeek のみ指定時は、未調教・未出走のデモ初期状態のみ曜日シミュレーション値を返し、実プレイ進行済みの場合は保存値を維持
+ * - 週替わり未反映時（!isSameWeek）または未調教・未出走の初期0日状態は初期値（heavy / 500kg）を返却
+ * - 通常プレイ時は保存済みの condition / horseWeight（レース完走後の -4kg・調子昇格を含む）をそのまま返却
+ */
+export function resolveEffectiveHorseStatus(
+  input: EffectiveHorseStatusInput
+): EffectiveHorseStatus {
+  if (input.debugWeekdayDays !== null) {
+    const debugTier = getConditionFromDays(input.debugWeekdayDays);
+    return {
+      condition: debugTier.condition,
+      horseWeight: debugTier.baseWeight,
+    };
+  }
+
+  if (input.debugDayOfWeek !== null) {
+    const hasProgressThisWeek =
+      input.hasCompletedWeeklyRace || (input.isSameWeek && input.weekdayTrainingDays > 0);
+    if (!hasProgressThisWeek) {
+      const simulatedTier = getConditionFromDays(input.simulatedWeekdayDays ?? 0);
+      return {
+        condition: simulatedTier.condition,
+        horseWeight: simulatedTier.baseWeight,
+      };
+    }
+  }
+
+  if (
+    !input.isSameWeek ||
+    (input.weekdayTrainingDays === 0 && !input.hasCompletedWeeklyRace && !input.hasTrained)
+  ) {
+    const initialTier = getConditionFromDays(0);
+    return {
+      condition: initialTier.condition,
+      horseWeight: initialTier.baseWeight,
+    };
+  }
+
+  return {
+    condition: input.savedCondition,
+    horseWeight: input.savedWeight,
+  };
+}
+
+/**
+ * 調教完了時の馬体重・コンディション更新値を算出する
+ * - 同週末のレース完走後に調教を行った場合、レースで絞れた馬体重や昇格した調子を悪化させない
+ */
+export function resolvePostTrainingHorseStatus(params: {
+  prevCondition: HorseCondition;
+  prevWeight: number;
+  nextWeekdayDays: number;
+  isSameWeek: boolean;
+  hasCompletedRaceThisWeek: boolean;
+}): EffectiveHorseStatus {
+  const tier = getConditionFromDays(params.nextWeekdayDays);
+  if (params.isSameWeek && params.hasCompletedRaceThisWeek) {
+    const betterCondition =
+      CONDITION_RANK[params.prevCondition] >= CONDITION_RANK[tier.condition]
+        ? params.prevCondition
+        : tier.condition;
+    return {
+      condition: betterCondition,
+      horseWeight: Math.min(params.prevWeight, tier.baseWeight),
+    };
+  }
+
+  return {
+    condition: tier.condition,
+    horseWeight: tier.baseWeight,
+  };
+}

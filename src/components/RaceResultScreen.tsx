@@ -39,6 +39,7 @@ interface RaceResultScreenProps {
   }[];
   addedCarrots?: number;
   careerAdvance?: CareerRaceAdvanceResult | null;
+  raceFeedback?: RaceFeedback | null;
   onGoHome: () => void;
   onProceedToRetirement?: () => void;
 }
@@ -50,6 +51,7 @@ export const RaceResultScreen: FC<RaceResultScreenProps> = ({
   answeredHistory,
   addedCarrots = 0,
   careerAdvance = null,
+  raceFeedback = null,
   onGoHome,
   onProceedToRetirement,
 }) => {
@@ -61,7 +63,8 @@ export const RaceResultScreen: FC<RaceResultScreenProps> = ({
   const isFinalCareerRace = Boolean(careerAdvance?.isFinalWeekCompleted || completedWeek === 4);
 
   const placement: RacePlacement = calculateRacePlacement(score, completedWeek);
-  const feedback: RaceFeedback = calculateRaceFeedback(score, progress.horseWeight, progress.condition);
+  const feedback: RaceFeedback =
+    raceFeedback ?? calculateRaceFeedback(score, progress.horseWeight, progress.condition);
   const [isCopied, setIsCopied] = useState(false);
 
   const placementRank = placement.type === '1st' ? 1 : placement.type === '2nd' ? 2 : placement.type === 'board' ? 3 : 6;
