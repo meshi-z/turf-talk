@@ -57,6 +57,7 @@ import {
   USER_PROGRESS_STORAGE_KEY,
   type CloudProgressResult,
   type SummaryCalcOptions,
+  type UserAuthMeta,
 } from '../lib/firestoreSync.ts';
 
 // 曜日連動の調教日数シミュレーション用テーブル（月: 0日, 火: 1日, 水: 2日, 木: 3日, 金: 4日, 土: 5日, 日: 5日）
@@ -85,7 +86,8 @@ function buildSummaryOptions(
 export function useTrainingProgress(
   userId?: string | null,
   activePhrases?: readonly { id: string }[],
-  onAccountDeleted?: () => void
+  onAccountDeleted?: () => void,
+  userMeta?: UserAuthMeta
 ) {
   const [ownerUserId, setOwnerUserId] = useState<string | null>(userId ?? null);
   const [progress, setProgress] = useState<UserProgress>(() => {
@@ -126,9 +128,11 @@ export function useTrainingProgress(
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
   const onAccountDeletedRef = useRef<(() => void) | undefined>(onAccountDeleted);
+  const userMetaRef = useRef<UserAuthMeta | undefined>(userMeta);
   latestProgressRef.current = progress;
   activePhrasesRef.current = activePhrases;
   onAccountDeletedRef.current = onAccountDeleted;
+  userMetaRef.current = userMeta;
 
   // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
   useEffect(() => {
@@ -182,7 +186,7 @@ export function useTrainingProgress(
         saveUserProgressToFirestore(
           userId,
           currentProgress,
-          undefined,
+          userMetaRef.current,
           buildSummaryOptions(activePhrasesRef.current)
         ).catch((err) => {
           console.warn('[useTrainingProgress] Initial cloud document creation failed:', err);
@@ -277,7 +281,7 @@ export function useTrainingProgress(
     saveUserProgressToFirestore(
       userId,
       progress,
-      undefined,
+      userMetaRef.current,
       buildSummaryOptions(activePhrasesRef.current)
     ).catch((err) => {
       console.warn('[useTrainingProgress] Background cloud sync failed:', err);

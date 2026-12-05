@@ -267,4 +267,14 @@ describe('Firestore fetch resilience (fetchCloudPhrasesFromFirestore)', () => {
     const result = await fetchCloudPhrasesFromFirestore();
     assert.ok(Array.isArray(result));
   });
+
+  test('phraseSync queries only published phrases using where("isPublished", "!=", false) (#162)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const source = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/phraseSync.ts'), 'utf-8');
+    assert.ok(
+      source.includes("where('isPublished', '!=', false)"),
+      'Public cloud phrase query must filter out unpublished drafts'
+    );
+  });
 });

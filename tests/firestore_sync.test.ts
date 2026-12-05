@@ -397,3 +397,126 @@ describe('Logout & account switch data isolation (Issue #159)', () => {
     assert.strictEqual(summary.totalHallOfFameCount, 0);
   });
 });
+
+describe('Auth metadata & initial user document creation consistency (Issue #162)', () => {
+  test('updateUserAuthMetaInFirestore initializes full valid user document when doc does not exist yet', async () => {
+    let writtenUid: string | null = null;
+    let writtenPayload: Record<string, unknown> | null = null;
+
+    const ok = await updateUserAuthMetaInFirestore(
+      'new_google_uid_162',
+      { isAnonymous: false, providerId: 'google.com' },
+      {
+        isConfigured: () => true,
+        readDoc: async () => ({ exists: false }),
+        writeDoc: async (uid, payload) => {
+          writtenUid = uid;
+          writtenPayload = payload;
+        },
+        createTimestamp: () => 'SERVER_TS',
+      }
+    );
+
+    assert.strictEqual(ok, true);
+    assert.strictEqual(writtenUid, 'new_google_uid_162');
+    assert.ok(writtenPayload !== null);
+    const payload = writtenPayload as Record<string, unknown>;
+    assert.strictEqual(payload.uid, 'new_google_uid_162');
+    assert.strictEqual(payload.isAnonymous, false);
+    assert.strictEqual(payload.providerId, 'google.com');
+    assert.strictEqual(typeof payload.carrotCount, 'number');
+    assert.strictEqual(typeof payload.streakDays, 'number');
+    assert.strictEqual(typeof payload.learnedCount, 'number');
+    assert.strictEqual(typeof payload.currentHorseWeek, 'number');
+    assert.strictEqual(typeof payload.progressPercent, 'number');
+    assert.ok(payload.progressData && typeof payload.progressData === 'object');
+  });
+
+  test('updateUserAuthMetaInFirestore preserves fallback local progress when linking guest before initial cloud sync', async () => {
+    const guestLocal = createInitialUserProgress('2026-12-05');
+    guestLocal.learnedPhraseIds = ['p1', 'p2', 'p3'];
+    guestLocal.streakDays = 2;
+
+    let writtenPayload: Record<string, unknown> | null = null;
+    const ok = await updateUserAuthMetaInFirestore(
+      'same_guest_uid_162',
+      { isAnonymous: false, providerId: 'twitter.com' },
+      {
+        fallbackProgress: guestLocal,
+        isConfigured: () => true,
+        readDoc: async () => ({ exists: false }),
+        writeDoc: async (_uid, payload) => {
+          writtenPayload = payload;
+        },
+        createTimestamp: () => 'SERVER_TS',
+      }
+    );
+
+    assert.strictEqual(ok, true);
+    const payload = writtenPayload as unknown as Record<string, unknown>;
+    assert.strictEqual(payload.providerId, 'twitter.com');
+    assert.strictEqual(payload.learnedCount, 3);
+    const savedProgress = payload.progressData as UserProgress;
+    assert.deepStrictEqual(savedProgress.learnedPhraseIds, ['p1', 'p2', 'p3']);
+  });
+
+  test('updateUserAuthMetaInFirestore updates only auth metadata when valid user document already exists', async () => {
+    let writtenPayload: Record<string, unknown> | null = null;
+    const existingProgress = createInitialUserProgress('2026-12-05');
+
+    const ok = await updateUserAuthMetaInFirestore(
+      'existing_uid_162',
+      { isAnonymous: false, providerId: 'google.com' },
+      {
+        isConfigured: () => true,
+        readDoc: async () => ({
+          exists: true,
+          data: {
+            uid: 'existing_uid_162',
+            carrotCount: 2,
+            streakDays: 5,
+            learnedCount: 12,
+            currentHorseName: 'ターフスター',
+            currentHorseRoute: 'classic-colt',
+            currentHorseWeek: 2,
+            totalRaceWins: 1,
+            totalHallOfFameCount: 0,
+            progressPercent: 10,
+            progressData: existingProgress,
+          },
+        }),
+        writeDoc: async (_uid, payload) => {
+          writtenPayload = payload;
+        },
+        createTimestamp: () => 'SERVER_TS',
+      }
+    );
+
+    assert.strictEqual(ok, true);
+    assert.deepStrictEqual(writtenPayload, {
+      uid: 'existing_uid_162',
+      isAnonymous: false,
+      providerId: 'google.com',
+      updatedAt: 'SERVER_TS',
+    });
+  });
+
+  test('markAccountDeletedInFirestore includes progressData fallback when deleting uninitialized user doc', async () => {
+    let writtenPayload: Record<string, unknown> | null = null;
+
+    const ok = await markAccountDeletedInFirestore('uninitialized_delete_uid', {
+      isConfigured: () => true,
+      readDoc: async () => ({ exists: false }),
+      writeDoc: async (_uid, payload) => {
+        writtenPayload = payload;
+      },
+      createTimestamp: () => 'SERVER_TS',
+    });
+
+    assert.strictEqual(ok, true);
+    const payload = writtenPayload as unknown as Record<string, unknown>;
+    assert.strictEqual(payload.isDeleted, true);
+    assert.strictEqual(typeof payload.carrotCount, 'number');
+    assert.ok(payload.progressData && typeof payload.progressData === 'object');
+  });
+});

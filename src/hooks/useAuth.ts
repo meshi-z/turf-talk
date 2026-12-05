@@ -15,12 +15,15 @@ import {
 } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from '../lib/firebase.ts';
 import {
+  createInitialUserProgress,
   fetchUserProgressFromFirestore,
   markAccountDeletedInFirestore,
+  normalizeUserProgress,
   restoreAccountInFirestore,
   updateUserAuthMetaInFirestore,
   USER_PROGRESS_STORAGE_KEY,
 } from '../lib/firestoreSync.ts';
+import type { UserProgress } from '../types/index.ts';
 
 export type AuthProviderType = 'anonymous' | 'google.com' | 'twitter.com' | 'offline';
 
@@ -66,6 +69,21 @@ export function clearLocalSessionStorage(
   } catch {
     // プライベートブラウジング等のストレージ制限時は無視
   }
+}
+
+function loadSameUserLocalProgress(): UserProgress {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return createInitialUserProgress();
+  }
+  try {
+    const saved = window.localStorage.getItem(USER_PROGRESS_STORAGE_KEY);
+    if (saved) {
+      return normalizeUserProgress(JSON.parse(saved) as Partial<UserProgress>);
+    }
+  } catch {
+    // 破損データ・ストレージ制限時は初期値へフォールバック
+  }
+  return createInitialUserProgress();
 }
 
 function getOrCreateLocalGuestUid(): string {
@@ -427,10 +445,14 @@ export function useAuth() {
         const mapped = mapFirebaseUser(result.user);
         setRawFirebaseUser(result.user);
         setUser(mapped);
-        await updateUserAuthMetaInFirestore(result.user.uid, {
-          isAnonymous: mapped.isAnonymous,
-          providerId: mapped.providerId,
-        });
+        await updateUserAuthMetaInFirestore(
+          result.user.uid,
+          {
+            isAnonymous: mapped.isAnonymous,
+            providerId: mapped.providerId,
+          },
+          { fallbackProgress: loadSameUserLocalProgress() }
+        );
       } else {
         // 通常の新規ログインまたは再ログイン
         isVerifyingSocialLoginRef.current = true;
@@ -486,10 +508,14 @@ export function useAuth() {
         const mapped = mapFirebaseUser(result.user);
         setRawFirebaseUser(result.user);
         setUser(mapped);
-        await updateUserAuthMetaInFirestore(result.user.uid, {
-          isAnonymous: mapped.isAnonymous,
-          providerId: mapped.providerId,
-        });
+        await updateUserAuthMetaInFirestore(
+          result.user.uid,
+          {
+            isAnonymous: mapped.isAnonymous,
+            providerId: mapped.providerId,
+          },
+          { fallbackProgress: loadSameUserLocalProgress() }
+        );
       } else {
         isVerifyingSocialLoginRef.current = true;
         const result = await signInWithPopup(auth, provider);
@@ -561,10 +587,14 @@ export function useAuth() {
       setRawFirebaseUser(currentUser);
       setUser(mapped);
 
-      await updateUserAuthMetaInFirestore(currentUser.uid, {
-        isAnonymous: true,
-        providerId: 'anonymous',
-      });
+      await updateUserAuthMetaInFirestore(
+        currentUser.uid,
+        {
+          isAnonymous: true,
+          providerId: 'anonymous',
+        },
+        { fallbackProgress: loadSameUserLocalProgress() }
+      );
     } catch (err: unknown) {
       const error = err as AuthError;
       if (error.code === 'auth/requires-recent-login') {

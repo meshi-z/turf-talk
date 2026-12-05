@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ALLOWED_CAREER_HORSE_KEYS,
+  ALLOWED_USER_PROGRESS_KEYS,
   validateAndSanitizeProgress,
   reconcileWithCloud,
 } from '../src/lib/securityValidator.ts';
@@ -103,6 +105,27 @@ describe('Data sanitization & anti-tampering (securityValidator.ts)', () => {
     assert.strictEqual(result.sanitized.careerHorse.weight, 484);
   });
 
+  test('detects and strips extraneous keys and abnormal top-level horseWeight (#162)', () => {
+    const polluted = {
+      ...dummyProgress,
+      horseWeight: 9999,
+      injectedRootKey: 'malicious',
+      careerHorse: {
+        ...dummyProgress.careerHorse,
+        injectedHorseKey: 123,
+      },
+    } as unknown as UserProgress;
+
+    const result = validateAndSanitizeProgress(polluted);
+    assert.strictEqual(result.hasTampered, true);
+    assert.strictEqual(result.sanitized.horseWeight, 484);
+    assert.strictEqual('injectedRootKey' in (result.sanitized as unknown as Record<string, unknown>), false);
+    assert.strictEqual(
+      'injectedHorseKey' in (result.sanitized.careerHorse as unknown as Record<string, unknown>),
+      false
+    );
+  });
+
   test('reconciles local progress with cloud authority', () => {
     const localTampered = { ...dummyProgress, carrotCount: 3, streakDays: 99 };
     const cloudProgress = { ...dummyProgress, carrotCount: 1, streakDays: 5 };
@@ -126,6 +149,40 @@ describe('Firestore rules syntax and App Check (firestore.rules & appCheck.ts)',
     assert.ok(!content.includes('@gmail.com'), 'no personal email addresses in firestore.rules');
     assert.ok(content.includes('match /users/{userId}'), 'users collection rule required');
     assert.ok(content.includes('match /phrases/{phraseId}'), 'phrases collection rule required');
+    assert.ok(
+      !content.includes('allow read: if true'),
+      'blanket public read must not be used so unpublished drafts stay private (#162)'
+    );
+    assert.ok(
+      content.includes('resource.data.isPublished != false || isAdmin()'),
+      'phrases collection must restrict unpublished documents to admins (#162)'
+    );
+    assert.ok(
+      content.includes('isValidProgressPayload(data.progressData)'),
+      'users collection must validate nested progressData payload (#162)'
+    );
+    assert.ok(
+      content.includes('isValidCareerHorse(p.careerHorse)'),
+      'progressData validation must validate nested careerHorse (#162)'
+    );
+    assert.ok(
+      content.includes('allow delete: if isAdmin();'),
+      'physical deletion of user docs must be restricted to admins (#162)'
+    );
+
+    // クライアント側スキーマ定義と firestore.rules の許可キー一覧が完全一致していること
+    for (const key of ALLOWED_USER_PROGRESS_KEYS) {
+      assert.ok(
+        content.includes(`'${key}'`),
+        `firestore.rules must allow UserProgress key: ${key}`
+      );
+    }
+    for (const key of ALLOWED_CAREER_HORSE_KEYS) {
+      assert.ok(
+        content.includes(`'${key}'`),
+        `firestore.rules must allow CareerHorse key: ${key}`
+      );
+    }
   });
 
   test('initAppCheck returns null safely in test environment', () => {

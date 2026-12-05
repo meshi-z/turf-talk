@@ -1558,12 +1558,12 @@
             <tbody>
               <tr>
                 <td><code>users/{uid}</code></td>
-                <td>本人（<code>request.auth.uid == uid</code>）または管理者のみ読み書き可（<code>carrotCount &lt;= 3</code>, <code>learnedCount &lt;= 1000</code> 等の検証付）</td>
+                <td>本人（<code>request.auth.uid == uid</code>）または管理者のみ読み書き可（許可キー制限および <code>progressData</code> 内の <code>carrotCount &lt;= 3</code>, <code>weekdayTrainingDays &lt;= 7</code>, 馬体重・キャリア週等の検証付。物理削除は管理者のみ）</td>
                 <td>基本認証属性、退会フラグ（<code>isDeleted</code>）、管理者集計用トップレベルサマリー項目（<code>learnedCount</code>, <code>progressPercent</code>, <code>streakDays</code>, <code>currentHorseName</code>, <code>totalRaceWins</code> 等）、および完全復元ペイロード <code>progressData</code>。</td>
               </tr>
               <tr>
                 <td><code>phrases/{phraseId}</code></td>
-                <td>全員読み取り可（<code>allow read: if true</code>）<br>管理者のみ書き込み可（<code>allow write: if isAdmin()</code>）</td>
+                <td>公開中のみ全員読み取り可（<code>allow read: if resource.data.isPublished != false || isAdmin()</code>）<br>管理者のみ書き込み・下書き閲覧可（<code>allow write: if isAdmin()</code>）</td>
                 <td>動的配信用の新設・改訂フレーズマスター（<code>situation</code>, <code>phrase</code>, <code>type</code>, <code>options[4]</code>, <code>explanation</code>, <code>category</code>, <code>isPublished</code>）。</td>
               </tr>
               <tr>
