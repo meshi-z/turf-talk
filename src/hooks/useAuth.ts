@@ -15,10 +15,8 @@ import {
 } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from '../lib/firebase.ts';
 import {
-  createInitialUserProgress,
   fetchUserProgressFromFirestore,
   markAccountDeletedInFirestore,
-  normalizeUserProgress,
   restoreAccountInFirestore,
   updateUserAuthMetaInFirestore,
   USER_PROGRESS_STORAGE_KEY,
@@ -71,19 +69,22 @@ export function clearLocalSessionStorage(
   }
 }
 
-function loadSameUserLocalProgress(): UserProgress {
+function loadSameUserLocalProgress(): Partial<UserProgress> | undefined {
   if (typeof window === 'undefined' || !window.localStorage) {
-    return createInitialUserProgress();
+    return undefined;
   }
   try {
     const saved = window.localStorage.getItem(USER_PROGRESS_STORAGE_KEY);
     if (saved) {
-      return normalizeUserProgress(JSON.parse(saved) as Partial<UserProgress>);
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Partial<UserProgress>;
+      }
     }
   } catch {
-    // 破損データ・ストレージ制限時は初期値へフォールバック
+    // 破損データ・ストレージ制限時は未指定（初期値フォールバック）とする
   }
-  return createInitialUserProgress();
+  return undefined;
 }
 
 function getOrCreateLocalGuestUid(): string {

@@ -101,12 +101,20 @@ export function normalizeUserProgress(
   const savedStreak = typeof raw.streakDays === 'number' ? raw.streakDays : defaultProgress.streakDays;
   const savedCarrots = typeof raw.carrotCount === 'number' ? raw.carrotCount : defaultProgress.carrotCount;
 
-  const evalResult = evaluateStreakWithCarrotRescue(
-    savedStreak,
-    raw.lastTrainingDate ?? null,
-    today,
-    savedCarrots
-  );
+  const alreadyRescuedToday = raw.lastCarrotUsedDate === today;
+  const evalResult = alreadyRescuedToday
+    ? {
+        streakDays: savedStreak,
+        carrotCount: savedCarrots,
+        carrotsUsed: 0,
+        rescuedByCarrot: false,
+      }
+    : evaluateStreakWithCarrotRescue(
+        savedStreak,
+        raw.lastTrainingDate ?? null,
+        today,
+        savedCarrots
+      );
 
   const migratedHorse = migrateToCareerHorse(raw);
 
@@ -374,8 +382,38 @@ export interface UserAuthMeta {
 export interface FirestoreWriteDeps {
   isConfigured?: () => boolean;
   readDoc?: (uid: string) => Promise<{ exists: boolean; data?: Record<string, unknown> }>;
-  writeDoc?: (uid: string, payload: Record<string, unknown>) => Promise<void>;
+  writeDoc?: (uid: string, payload: Record<string, unknown>, mergeFields: string[]) => Promise<void>;
   createTimestamp?: () => unknown;
+}
+
+async function readUserDocSnapshot(
+  uid: string,
+  deps?: FirestoreWriteDeps
+): Promise<{ exists: boolean; data?: Record<string, unknown> }> {
+  if (deps?.readDoc) {
+    return deps.readDoc(uid);
+  }
+  if (!db) {
+    return { exists: false };
+  }
+  const snap = await getDoc(doc(db, 'users', uid));
+  return {
+    exists: snap.exists(),
+    data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
+  };
+}
+
+async function writeUserDocPayload(
+  uid: string,
+  payload: Record<string, unknown>,
+  deps?: FirestoreWriteDeps
+): Promise<void> {
+  const mergeFields = Object.keys(payload);
+  if (deps?.writeDoc) {
+    await deps.writeDoc(uid, payload, mergeFields);
+  } else if (db) {
+    await setDoc(doc(db, 'users', uid), payload, { mergeFields });
+  }
 }
 
 /**
@@ -394,6 +432,8 @@ export function hasValidStoredUserDocument(data: Record<string, unknown> | undef
   if (typeof data.totalRaceWins !== 'number' || data.totalRaceWins < 0) return false;
   if (typeof data.totalHallOfFameCount !== 'number' || data.totalHallOfFameCount < 0) return false;
   if (!data.progressData || typeof data.progressData !== 'object') return false;
+  const progressRecord = data.progressData as Record<string, unknown>;
+  if (typeof progressRecord.weekdayTrainingDays !== 'number') return false;
   return !validateAndSanitizeProgress(data.progressData as UserProgress).hasTampered;
 }
 
@@ -434,12 +474,7 @@ export async function saveUserProgressToFirestore(
       payload.providerId = userMeta.providerId;
     }
 
-    if (deps?.writeDoc) {
-      await deps.writeDoc(uid, payload);
-    } else if (db) {
-      const userDocRef = doc(db, 'users', uid);
-      await setDoc(userDocRef, payload, { merge: true });
-    }
+    await writeUserDocPayload(uid, payload, deps);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to save user progress:', error);
@@ -460,24 +495,19 @@ export async function markAccountDeletedInFirestore(
   }
 
   try {
-    const existing = deps?.readDoc
-      ? await deps.readDoc(uid)
-      : db
-        ? await getDoc(doc(db, 'users', uid)).then((snap) => ({
-            exists: snap.exists(),
-            data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
-          }))
-        : { exists: false };
-
+    const existing = await readUserDocSnapshot(uid, deps);
     const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
     const hasCompleteFields = existing.exists && hasValidStoredUserDocument(existing.data);
-    const initialProgress = validateAndSanitizeProgress(createInitialUserProgress()).sanitized;
+    const baseProgress =
+      existing.data?.progressData && typeof existing.data.progressData === 'object'
+        ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
+        : validateAndSanitizeProgress(createInitialUserProgress()).sanitized;
     const fallbackFields = hasCompleteFields
       ? {}
       : {
           uid,
-          ...calculateUserSummary(initialProgress),
-          progressData: initialProgress,
+          ...calculateUserSummary(baseProgress),
+          progressData: baseProgress,
           lastActiveAt: makeTimestamp(),
         };
 
@@ -489,11 +519,7 @@ export async function markAccountDeletedInFirestore(
       updatedAt: makeTimestamp(),
     };
 
-    if (deps?.writeDoc) {
-      await deps.writeDoc(uid, payload);
-    } else if (db) {
-      await setDoc(doc(db, 'users', uid), payload, { merge: true });
-    }
+    await writeUserDocPayload(uid, payload, deps);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to mark account as deleted:', error);
@@ -528,7 +554,7 @@ export async function restoreAccountInFirestore(uid: string): Promise<boolean> {
 }
 
 export interface UpdateUserAuthMetaOptions extends FirestoreWriteDeps {
-  fallbackProgress?: UserProgress;
+  fallbackProgress?: Partial<UserProgress>;
 }
 
 /**
@@ -547,14 +573,7 @@ export async function updateUserAuthMetaInFirestore(
   }
 
   try {
-    const existing = options?.readDoc
-      ? await options.readDoc(uid)
-      : db
-        ? await getDoc(doc(db, 'users', uid)).then((snap) => ({
-            exists: snap.exists(),
-            data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
-          }))
-        : { exists: false };
+    const existing = await readUserDocSnapshot(uid, options);
 
     if (!existing.exists || !hasValidStoredUserDocument(existing.data)) {
       const storedProgress =
@@ -575,11 +594,7 @@ export async function updateUserAuthMetaInFirestore(
       updatedAt: makeTimestamp(),
     };
 
-    if (options?.writeDoc) {
-      await options.writeDoc(uid, payload);
-    } else if (db) {
-      await setDoc(doc(db, 'users', uid), payload, { merge: true });
-    }
+    await writeUserDocPayload(uid, payload, options);
     return true;
   } catch (error) {
     console.warn('[firestoreSync] Failed to update user auth metadata:', error);

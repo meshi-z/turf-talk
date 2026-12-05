@@ -126,6 +126,19 @@ describe('Data sanitization & anti-tampering (securityValidator.ts)', () => {
     );
   });
 
+  test('detects missing required fields and repairs without leaving undefined values (#162)', () => {
+    const incomplete = { carrotCount: 1 } as unknown as UserProgress;
+    const result = validateAndSanitizeProgress(incomplete);
+
+    assert.strictEqual(result.hasTampered, true);
+    assert.strictEqual(result.sanitized.condition, 'heavy');
+    assert.strictEqual(result.sanitized.horseName, 'ターフスター');
+    assert.ok(result.sanitized.careerHorse && typeof result.sanitized.careerHorse === 'object');
+    for (const value of Object.values(result.sanitized as unknown as Record<string, unknown>)) {
+      assert.notStrictEqual(value, undefined);
+    }
+  });
+
   test('reconciles local progress with cloud authority', () => {
     const localTampered = { ...dummyProgress, carrotCount: 3, streakDays: 99 };
     const cloudProgress = { ...dummyProgress, carrotCount: 1, streakDays: 5 };

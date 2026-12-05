@@ -503,12 +503,14 @@ describe('Auth metadata & initial user document creation consistency (Issue #162
 
   test('markAccountDeletedInFirestore includes progressData fallback when deleting uninitialized user doc', async () => {
     let writtenPayload: Record<string, unknown> | null = null;
+    let writtenMergeFields: string[] = [];
 
     const ok = await markAccountDeletedInFirestore('uninitialized_delete_uid', {
       isConfigured: () => true,
       readDoc: async () => ({ exists: false }),
-      writeDoc: async (_uid, payload) => {
+      writeDoc: async (_uid, payload, mergeFields) => {
         writtenPayload = payload;
+        writtenMergeFields = mergeFields;
       },
       createTimestamp: () => 'SERVER_TS',
     });
@@ -518,5 +520,61 @@ describe('Auth metadata & initial user document creation consistency (Issue #162
     assert.strictEqual(payload.isDeleted, true);
     assert.strictEqual(typeof payload.carrotCount, 'number');
     assert.ok(payload.progressData && typeof payload.progressData === 'object');
+    assert.ok(writtenMergeFields.includes('progressData'));
+  });
+
+  test('markAccountDeletedInFirestore preserves existing progressData on legacy incomplete user doc', async () => {
+    let writtenPayload: Record<string, unknown> | null = null;
+    const legacyProgress: Partial<UserProgress> = {
+      lastTrainingDate: '2026-12-05',
+      streakDays: 8,
+      learnedPhraseIds: ['p1', 'p2', 'p3', 'p4'],
+      carrotCount: 2,
+    };
+
+    const ok = await markAccountDeletedInFirestore('legacy_delete_uid', {
+      isConfigured: () => true,
+      readDoc: async () => ({
+        exists: true,
+        // totalHallOfFameCount 等が欠けた旧形式ドキュメント
+        data: {
+          uid: 'legacy_delete_uid',
+          carrotCount: 2,
+          progressData: legacyProgress,
+        },
+      }),
+      writeDoc: async (_uid, payload) => {
+        writtenPayload = payload;
+      },
+      createTimestamp: () => 'SERVER_TS',
+    });
+
+    assert.strictEqual(ok, true);
+    const payload = writtenPayload as unknown as Record<string, unknown>;
+    assert.strictEqual(payload.isDeleted, true);
+    assert.strictEqual(payload.learnedCount, 4);
+    const savedProgress = payload.progressData as UserProgress;
+    assert.deepStrictEqual(savedProgress.learnedPhraseIds, ['p1', 'p2', 'p3', 'p4']);
+  });
+
+  test('normalizeUserProgress is idempotent on the same day after carrot rescue', () => {
+    const today = '2026-12-05';
+    const rawTwoDaysAgo: Partial<UserProgress> = {
+      lastTrainingDate: '2026-12-03',
+      streakDays: 10,
+      carrotCount: 1,
+      lastCarrotUsedDate: null,
+    };
+
+    const first = normalizeUserProgress(rawTwoDaysAgo, undefined, today);
+    assert.strictEqual(first.streakDays, 10);
+    assert.strictEqual(first.carrotCount, 0);
+    assert.strictEqual(first.lastCarrotUsedDate, today);
+
+    // 同日中に再正規化（リロード・クラウド連携等）しても連続記録が0に戻らないこと
+    const second = normalizeUserProgress(first, undefined, today);
+    assert.strictEqual(second.streakDays, 10);
+    assert.strictEqual(second.carrotCount, 0);
+    assert.strictEqual(second.lastCarrotUsedDate, today);
   });
 });
