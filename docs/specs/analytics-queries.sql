@@ -150,13 +150,15 @@ WITH user_activity AS (
       COALESCE(
         SAFE.TIMESTAMP(JSON_VALUE(data, '$.createdAt')),
         TIMESTAMP_SECONDS(SAFE_CAST(JSON_VALUE(data, '$.createdAt._seconds') AS INT64))
-      )
+      ),
+      'Asia/Tokyo'
     ) AS signup_date,
     DATE(
       COALESCE(
         SAFE.TIMESTAMP(JSON_VALUE(data, '$.lastActiveAt')),
         TIMESTAMP_SECONDS(SAFE_CAST(JSON_VALUE(data, '$.lastActiveAt._seconds') AS INT64))
-      )
+      ),
+      'Asia/Tokyo'
     ) AS last_active_date,
     CAST(JSON_VALUE(data, '$.streakDays') AS INT64) AS streak_days,
     CAST(JSON_VALUE(data, '$.carrotCount') AS INT64) AS carrot_count

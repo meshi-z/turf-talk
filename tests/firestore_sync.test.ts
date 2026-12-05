@@ -582,17 +582,19 @@ describe('Auth metadata & initial user document creation consistency (Issue #162
 });
 
 describe('User registration timestamp (createdAt) & auth metadata persistence (Issue #163)', () => {
-  test('saveUserProgressToFirestore writes createdAt and auth meta on initial create, and preserves createdAt on subsequent updates', async () => {
+  test('saveUserProgressToFirestore writes createdAt and auth meta on initial create, skips redundant reads, and preserves createdAt on updates', async () => {
     const store = new Map<string, Record<string, unknown>>();
     const capturedCalls: Array<{
       payload: Record<string, unknown>;
       mergeFields: string[];
     }> = [];
+    let readCount = 0;
     let tsCounter = 0;
 
     const deps = {
       isConfigured: () => true,
       readDoc: async (uid: string) => {
+        readCount += 1;
         const doc = store.get(uid);
         return doc ? { exists: true, data: { ...doc } } : { exists: false };
       },
@@ -622,6 +624,7 @@ describe('User registration timestamp (createdAt) & auth metadata persistence (I
       deps
     );
     assert.strictEqual(firstOk, true);
+    assert.strictEqual(readCount, 1);
     assert.strictEqual(capturedCalls.length, 1);
     assert.ok(capturedCalls[0].mergeFields.includes('createdAt'));
     assert.strictEqual(capturedCalls[0].payload.createdAt, 'SERVER_TS_3');
@@ -631,7 +634,7 @@ describe('User registration timestamp (createdAt) & auth metadata persistence (I
     const initialCreatedAt = store.get('guest_uid_163')?.createdAt;
     assert.strictEqual(initialCreatedAt, 'SERVER_TS_3');
 
-    // 2. 2回目の更新（Google連携後の調教完了）: createdAt は payload / mergeFields に含まれず、初回値が維持される
+    // 2. 2回目の更新（Google連携後の調教完了）: getDoc を再実行せず、createdAt も payload / mergeFields に含めない
     const nextProgress: UserProgress = {
       ...initialProgress,
       learnedPhraseIds: ['p1', 'p2', 'p3'],
@@ -645,6 +648,7 @@ describe('User registration timestamp (createdAt) & auth metadata persistence (I
       deps
     );
     assert.strictEqual(secondOk, true);
+    assert.strictEqual(readCount, 1);
     assert.strictEqual(capturedCalls.length, 2);
     assert.strictEqual('createdAt' in capturedCalls[1].payload, false);
     assert.strictEqual(capturedCalls[1].mergeFields.includes('createdAt'), false);
@@ -656,6 +660,35 @@ describe('User registration timestamp (createdAt) & auth metadata persistence (I
     assert.strictEqual(updatedDoc.isAnonymous, false);
     assert.strictEqual(updatedDoc.providerId, 'google.com');
     assert.strictEqual(updatedDoc.learnedCount, 3);
+  });
+
+  test('saveUserProgressToFirestore does not fabricate createdAt when updating an existing legacy doc without createdAt', async () => {
+    let writtenPayload: Record<string, unknown> | null = null;
+    let writtenMergeFields: string[] = [];
+
+    const ok = await saveUserProgressToFirestore(
+      'legacy_no_created_at_uid_163',
+      createInitialUserProgress('2026-12-05'),
+      { isAnonymous: true, providerId: 'anonymous' },
+      undefined,
+      {
+        isConfigured: () => true,
+        readDoc: async () => ({
+          exists: true,
+          data: { uid: 'legacy_no_created_at_uid_163', streakDays: 5 },
+        }),
+        writeDoc: async (_uid, payload, mergeFields) => {
+          writtenPayload = { ...payload };
+          writtenMergeFields = [...mergeFields];
+        },
+        createTimestamp: () => 'FAKE_TODAY_TS',
+      }
+    );
+
+    assert.strictEqual(ok, true);
+    assert.ok(writtenPayload !== null);
+    assert.strictEqual('createdAt' in (writtenPayload as Record<string, unknown>), false);
+    assert.strictEqual(writtenMergeFields.includes('createdAt'), false);
   });
 
   test('concurrent initial saves for the same UID serialize cleanly so createdAt is only sent once', async () => {

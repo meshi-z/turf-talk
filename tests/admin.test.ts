@@ -148,11 +148,21 @@ describe('User document parser (parseUserDocumentToAdminSummary)', () => {
     assert.equal(legacyTwitter.isAnonymous, false);
     assert.equal(legacyTwitter.providerId, 'twitter.com');
 
-    // Legacy guest docs without isAnonymous must NOT inflate ssoLinkRatePercent to 100%
-    const insights = calculateAdminInsights([legacyGuest, offlineGuest, legacyGoogle], 120);
-    assert.equal(insights.totalUsers, 3);
+    const unlinkedMismatch = parseUserDocumentToAdminSummary('unlinked-mismatch', {
+      isAnonymous: false,
+      providerId: 'anonymous',
+    });
+    assert.equal(unlinkedMismatch.isAnonymous, true);
+    assert.equal(unlinkedMismatch.providerId, 'anonymous');
+
+    // Legacy guest / unlinked docs must NOT inflate ssoLinkRatePercent or contradict provider breakdown
+    const insights = calculateAdminInsights(
+      [legacyGuest, offlineGuest, unlinkedMismatch, legacyGoogle],
+      120
+    );
+    assert.equal(insights.totalUsers, 4);
     assert.equal(insights.linkedUsers, 1);
-    assert.equal(insights.ssoLinkRatePercent, 33.3);
+    assert.equal(insights.ssoLinkRatePercent, 25);
   });
 
   test('retains soft delete flag and timestamp accurately', () => {

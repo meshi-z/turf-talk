@@ -12,7 +12,7 @@ import { validateAndSanitizeProgress } from './securityValidator.ts';
 import { getMergedPhrases } from './phraseSync.ts';
 import type { UserProgress } from '../types/index.ts';
 
-export interface StoredUserAuthMeta {
+export interface UserAuthMeta {
   isAnonymous?: boolean;
   providerId?: string;
 }
@@ -22,7 +22,7 @@ export interface CloudProgressResult {
   isDeleted: boolean;
   exists?: boolean;
   error?: boolean;
-  storedAuthMeta?: StoredUserAuthMeta;
+  storedAuthMeta?: UserAuthMeta;
 }
 
 export interface CloudSaveGuardParams {
@@ -299,6 +299,32 @@ export function calculateUserSummary(
   };
 }
 
+const knownExistingUserIds = new Set<string>();
+
+function parseCloudProgressSnapshot(
+  uid: string,
+  exists: boolean,
+  data?: Partial<UserDocument>
+): CloudProgressResult {
+  if (!exists || !data) {
+    return { progress: null, isDeleted: false, exists: false };
+  }
+  knownExistingUserIds.add(uid);
+  const storedAuthMeta: UserAuthMeta = {
+    isAnonymous: typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined,
+    providerId: typeof data.providerId === 'string' ? data.providerId : undefined,
+  };
+  if (data.isDeleted) {
+    return { progress: null, isDeleted: true, exists: true, storedAuthMeta };
+  }
+  return {
+    progress: data.progressData || null,
+    isDeleted: false,
+    exists: true,
+    storedAuthMeta,
+  };
+}
+
 /**
  * Firestore からユーザーの進捗データを取得する
  */
@@ -310,28 +336,12 @@ export async function fetchUserProgressFromFirestore(
   }
 
   try {
-    const userDocRef = doc(db, 'users', uid);
-    const snap = await getDoc(userDocRef);
-
-    if (!snap.exists()) {
-      return { progress: null, isDeleted: false, exists: false };
-    }
-
-    const data = snap.data() as Partial<UserDocument>;
-    const storedAuthMeta: StoredUserAuthMeta = {
-      isAnonymous: typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined,
-      providerId: typeof data.providerId === 'string' ? data.providerId : undefined,
-    };
-    if (data.isDeleted) {
-      return { progress: null, isDeleted: true, exists: true, storedAuthMeta };
-    }
-
-    return {
-      progress: data.progressData || null,
-      isDeleted: false,
-      exists: true,
-      storedAuthMeta,
-    };
+    const snap = await getDoc(doc(db, 'users', uid));
+    return parseCloudProgressSnapshot(
+      uid,
+      snap.exists(),
+      snap.exists() ? (snap.data() as Partial<UserDocument>) : undefined
+    );
   } catch (error) {
     console.warn('[firestoreSync] Failed to fetch user progress:', error);
     return { progress: null, isDeleted: false, error: true };
@@ -351,31 +361,16 @@ export function subscribeUserProgressFromFirestore(
   }
 
   try {
-    const userDocRef = doc(db, 'users', uid);
     const unsubscribe = onSnapshot(
-      userDocRef,
+      doc(db, 'users', uid),
       (snap) => {
-        if (!snap.exists()) {
-          onUpdate({ progress: null, isDeleted: false, exists: false });
-          return;
-        }
-
-        const data = snap.data() as Partial<UserDocument>;
-        const storedAuthMeta: StoredUserAuthMeta = {
-          isAnonymous: typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined,
-          providerId: typeof data.providerId === 'string' ? data.providerId : undefined,
-        };
-        if (data.isDeleted) {
-          onUpdate({ progress: null, isDeleted: true, exists: true, storedAuthMeta });
-          return;
-        }
-
-        onUpdate({
-          progress: data.progressData || null,
-          isDeleted: false,
-          exists: true,
-          storedAuthMeta,
-        });
+        onUpdate(
+          parseCloudProgressSnapshot(
+            uid,
+            snap.exists(),
+            snap.exists() ? (snap.data() as Partial<UserDocument>) : undefined
+          )
+        );
       },
       (error) => {
         console.warn('[firestoreSync] Realtime user progress subscription error:', error);
@@ -394,17 +389,12 @@ export function subscribeUserProgressFromFirestore(
   }
 }
 
-export interface UserAuthMeta {
-  isAnonymous?: boolean;
-  providerId?: string;
-}
-
 /**
  * クラウド上に保存されている認証メタデータが現在の認証状態と不一致（または未設定）であり、
  * 補完・更新が必要かどうかを判定する
  */
 export function shouldSyncUserAuthMeta(
-  stored: StoredUserAuthMeta | undefined,
+  stored: UserAuthMeta | undefined,
   desired: UserAuthMeta | undefined
 ): boolean {
   if (!desired || typeof desired.isAnonymous !== 'boolean' || !desired.providerId) {
@@ -422,49 +412,34 @@ function resolveEffectiveAuthMeta(
   uid: string,
   userMeta?: UserAuthMeta,
   fallbackForCreate: boolean = false
-): StoredUserAuthMeta {
+): UserAuthMeta {
   if (userMeta && (typeof userMeta.isAnonymous === 'boolean' || Boolean(userMeta.providerId))) {
     const providerId =
-      typeof userMeta.providerId === 'string' && userMeta.providerId.trim().length > 0
-        ? userMeta.providerId.trim()
-        : userMeta.isAnonymous === true
-          ? 'anonymous'
-          : undefined;
-    const isLinkedProvider = providerId === 'google.com' || providerId === 'twitter.com';
+      userMeta.providerId?.trim() || (userMeta.isAnonymous === true ? 'anonymous' : undefined);
+    const isLinked = providerId === 'google.com' || providerId === 'twitter.com';
     const isAnonymous =
       typeof userMeta.isAnonymous === 'boolean'
         ? userMeta.isAnonymous
-        : providerId !== undefined
-          ? !isLinkedProvider
+        : providerId
+          ? !isLinked
           : undefined;
     return { isAnonymous, providerId };
   }
 
-  const currentAuthUser = auth?.currentUser;
-  if (currentAuthUser && currentAuthUser.uid === uid) {
-    const linkedProvider = currentAuthUser.providerData?.find(
+  const current = auth?.currentUser;
+  if (current?.uid === uid) {
+    const social = current.providerData?.find(
       (p) => p.providerId.includes('google') || p.providerId.includes('twitter')
     );
-    if (!currentAuthUser.isAnonymous && linkedProvider) {
-      return {
-        isAnonymous: false,
-        providerId: linkedProvider.providerId.includes('google') ? 'google.com' : 'twitter.com',
-      };
-    }
-    return {
-      isAnonymous: true,
-      providerId: 'anonymous',
-    };
+    return !current.isAnonymous && social
+      ? {
+          isAnonymous: false,
+          providerId: social.providerId.includes('google') ? 'google.com' : 'twitter.com',
+        }
+      : { isAnonymous: true, providerId: 'anonymous' };
   }
 
-  if (fallbackForCreate) {
-    return {
-      isAnonymous: true,
-      providerId: 'anonymous',
-    };
-  }
-
-  return {};
+  return fallbackForCreate ? { isAnonymous: true, providerId: 'anonymous' } : {};
 }
 
 const userWriteQueues = new Map<string, Promise<unknown>>();
@@ -493,12 +468,19 @@ async function readUserDocSnapshot(
   deps?: FirestoreWriteDeps
 ): Promise<{ exists: boolean; data?: Record<string, unknown> }> {
   if (deps?.readDoc) {
-    return deps.readDoc(uid);
+    const result = await deps.readDoc(uid);
+    if (result.exists) {
+      knownExistingUserIds.add(uid);
+    }
+    return result;
   }
   if (!db) {
     return { exists: false };
   }
   const snap = await getDoc(doc(db, 'users', uid));
+  if (snap.exists()) {
+    knownExistingUserIds.add(uid);
+  }
   return {
     exists: snap.exists(),
     data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
@@ -513,8 +495,10 @@ async function writeUserDocPayload(
   const mergeFields = Object.keys(payload);
   if (deps?.writeDoc) {
     await deps.writeDoc(uid, payload, mergeFields);
+    knownExistingUserIds.add(uid);
   } else if (db) {
     await setDoc(doc(db, 'users', uid), payload, { mergeFields });
+    knownExistingUserIds.add(uid);
   }
 }
 
@@ -548,11 +532,15 @@ async function saveUserProgressInternal(
   preReadSnapshot?: { exists: boolean; data?: Record<string, unknown> }
 ): Promise<boolean> {
   try {
-    const existing = preReadSnapshot ?? (await readUserDocSnapshot(uid, deps));
+    const docExists = preReadSnapshot
+      ? preReadSnapshot.exists
+      : knownExistingUserIds.has(uid)
+        ? true
+        : (await readUserDocSnapshot(uid, deps)).exists;
     const safeProgress = validateAndSanitizeProgress(progress).sanitized;
     const summary = calculateUserSummary(safeProgress, summaryOptions);
     const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
-    const resolvedMeta = resolveEffectiveAuthMeta(uid, userMeta, !existing.exists);
+    const resolvedMeta = resolveEffectiveAuthMeta(uid, userMeta, !docExists);
 
     const payload: Record<string, unknown> = {
       uid,
@@ -564,7 +552,7 @@ async function saveUserProgressInternal(
       deletedAt: null,
     };
 
-    if (!existing.exists) {
+    if (!docExists) {
       payload.createdAt = makeTimestamp();
     }
 
