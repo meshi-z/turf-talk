@@ -1576,7 +1576,7 @@
         </div>
 
         <ul>
-          <li><strong>リアルタイム複数端末同期（Issue #137）:</strong> ログイン連携済み端末間では Firestore の <code>onSnapshot</code> リアルタイム購読と、タブ・アプリ復帰時（<code>visibilitychange</code> / <code>focus</code>）の再購読・最新データ再取得を併用。初回クラウド同期完了前の古いローカルデータによる上書きを防止する保存ガード（<code>shouldSkipCloudSave</code>）を備えます。</li>
+          <li><strong>リアルタイム複数端末同期 &amp; 読み書き最適化（Issue #137 / #164）:</strong> ログイン連携済み端末間では Firestore の <code>onSnapshot</code> リアルタイム購読と、タブ非表示時の一時停止・復帰時（<code>visibilitychange</code> / <code>focus</code>）の再購読を併用（重複 <code>getDoc</code> を排除しエラー時のみ単発取得へフォールバック）。未連携・未操作ゲストの初期ドキュメント作成遅延（<code>shouldDeferInitialGuestCloudCreate</code>）および初回同期完了前の上書き防止ガード（<code>shouldSkipCloudSave</code>）を備えます。</li>
         </ul>
 
         <h3 id="sec-5-4">5.4 動的フレーズ配信（3層ハイブリッドマージ）&amp; 管理者分析基盤</h3>
@@ -1614,7 +1614,7 @@
               <tr>
                 <td><strong>2. オフライン &amp; PWA</strong><br><small>Offline-First</small></td>
                 <td>混雑した競馬場や地下鉄等のオフライン環境でも全機能が完全動作すること</td>
-                <td>Workbox Service Worker による全静的ファイル・馬イラスト・背景・フォントのプリキャッシュ。Apple Touch Icon、フルブリード maskable PWAアイコン（192/512px）、Android追加バナー＆iOS Safari手順案内モーダルを搭載。</td>
+                <td>Workbox Service Worker によりアプリシェル（HTML/JS/CSS・アイコン・マニフェスト）をプリキャッシュし、競走馬イラスト・背景JPEG・Webフォントは表示時に実行時キャッシュ（<code>CacheFirst</code>）することで初回転送量を大幅削減（<code>og-image.png</code> は対象外）。Apple Touch Icon、フルブリード maskable PWAアイコン（192/512px）、Android追加バナー＆iOS Safari手順案内モーダルを搭載。</td>
               </tr>
               <tr>
                 <td><strong>3. モバイルUX</strong><br><small>Responsive UX</small></td>
@@ -1634,7 +1634,7 @@
               <tr>
                 <td><strong>6. 運用コスト &amp; CI/CD</strong><br><small>Cost &amp; Operations</small></td>
                 <td>MAU 5,000人規模まで月額0円〜極小コスト（無料枠内）での安定運用</td>
-                <td>1問ごとではなく「調教完了時」「レース完了時」に集約してFirestoreへ書き込む最適化。変更時は <code>npm run lint</code> (oxlint)、<code>npm test</code>、<code>npm run build</code> の全パスを必須化。</td>
+                <td>1問ごとではなく「調教完了時」「レース完了時」に集約してFirestoreへ書き込み、未操作ゲストの初期作成遅延・管理画面の上限付きページネーション（200件単位）で無料枠超過を防止。変更時は <code>npm run lint</code> (oxlint)、<code>npm test</code>、<code>npm run build</code> の全パスを必須化。</td>
               </tr>
             </tbody>
           </table>

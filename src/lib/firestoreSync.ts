@@ -31,16 +31,20 @@ export interface CloudSaveGuardParams {
   currentSerialized: string;
   lastSyncedSerialized: string | null;
   isAccountDeleted?: boolean;
+  hasCloudDocument?: boolean;
+  isDeferredUntouchedGuest?: boolean;
 }
 
 export const USER_PROGRESS_STORAGE_KEY = 'turftalk_user_progress_v1';
+
+const DEFAULT_INITIAL_HORSE = createDefaultCareerHorse();
 
 const DEFAULT_BASE_PROGRESS: UserProgress = {
   lastTrainingDate: null,
   streakDays: 0,
   condition: 'heavy',
-  horseName: 'ターフスター',
-  horseWeight: 500,
+  horseName: DEFAULT_INITIAL_HORSE.name,
+  horseWeight: DEFAULT_INITIAL_HORSE.weight,
   completedToday: false,
   learnedPhraseIds: [],
   lapCount: 1,
@@ -54,7 +58,7 @@ const DEFAULT_BASE_PROGRESS: UserProgress = {
   currentWeekMonday: null,
   lastRaceWeekMonday: null,
   hasCompletedWeeklyRace: false,
-  careerHorse: createDefaultCareerHorse(),
+  careerHorse: DEFAULT_INITIAL_HORSE,
   hallOfFame: [],
   bookmarkedPhraseIds: [],
   phrasePartners: {},
@@ -200,7 +204,64 @@ export function normalizeUserProgress(
 }
 
 /**
- * 初回クラウド同期完了前の上書きや、クラウドから受信した直後の同一データの書き戻しを抑止すべきか判定する
+ * 進捗データが初回生成直後の未操作状態（調教未完了・レース未出走・愛馬カスタム未変更・ブックマーク0件等）かどうかを判定する。
+ * 日替わり問題IDの事前選出（todayPhraseIds / todayWoodchipPhraseIds）のみで1問も完了せず離脱した場合は未操作とみなす。
+ */
+export function isUntouchedInitialProgress(progress: UserProgress): boolean {
+  if (progress.lastTrainingDate !== null) return false;
+  if (progress.completedToday) return false;
+  if (progress.streakDays > 0) return false;
+  if (progress.weekdayTrainingDays > 0) return false;
+  if (progress.learnedPhraseIds.length > 0) return false;
+  if ((progress.lapLearnedPhraseIds?.length ?? 0) > 0) return false;
+  if ((progress.completedCoursesToday?.length ?? 0) > 0) return false;
+  if (progress.lapCount > 1) return false;
+  if (progress.carrotCount !== DEFAULT_BASE_PROGRESS.carrotCount) return false;
+  if (progress.lastCarrotUsedDate !== null) return false;
+  if (progress.lastRaceWeekMonday !== null) return false;
+  if (progress.hasCompletedWeeklyRace) return false;
+  if ((progress.hallOfFame?.length ?? 0) > 0) return false;
+  if ((progress.bookmarkedPhraseIds?.length ?? 0) > 0) return false;
+  if (Object.keys(progress.phrasePartners ?? {}).length > 0) return false;
+
+  const horse = progress.careerHorse;
+  if (horse) {
+    if (horse.hasTrained) return false;
+    if (horse.generation !== DEFAULT_INITIAL_HORSE.generation) return false;
+    if (horse.currentWeek !== DEFAULT_INITIAL_HORSE.currentWeek) return false;
+    if (horse.name !== DEFAULT_INITIAL_HORSE.name) return false;
+    if (horse.color !== DEFAULT_INITIAL_HORSE.color) return false;
+    if (horse.routeId !== DEFAULT_INITIAL_HORSE.routeId) return false;
+    if ((horse.raceHistory?.length ?? 0) > 0) return false;
+    if ((horse.learnedPhraseIdsInCareer?.length ?? 0) > 0) return false;
+  } else if (progress.horseName !== DEFAULT_BASE_PROGRESS.horseName) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * クラウド上にまだ users/{uid} ドキュメントが存在しない（exists === false）場合に、
+ * 未連携ゲストかつ初期未操作状態であれば即時ドキュメント作成を遅延すべきか判定する。
+ * Google / X 連携済みユーザー、または既に調教完了・愛馬変更・ブックマーク等の操作を行ったゲストは false（保存実行）を返す。
+ */
+export function shouldDeferInitialGuestCloudCreate(
+  progress: UserProgress,
+  userMeta?: UserAuthMeta
+): boolean {
+  const isLinkedSocialUser =
+    userMeta?.isAnonymous === false &&
+    (userMeta.providerId === 'google.com' || userMeta.providerId === 'twitter.com');
+  if (isLinkedSocialUser) {
+    return false;
+  }
+  return isUntouchedInitialProgress(progress);
+}
+
+/**
+ * 初回クラウド同期完了前の上書き、未操作ゲストのクラウド未作成遅延、
+ * またはクラウドから受信した直後の同一データの書き戻しを抑止すべきか判定する
  */
 export function shouldSkipCloudSave({
   userId,
@@ -208,12 +269,125 @@ export function shouldSkipCloudSave({
   currentSerialized,
   lastSyncedSerialized,
   isAccountDeleted,
+  hasCloudDocument,
+  isDeferredUntouchedGuest,
 }: CloudSaveGuardParams): boolean {
   if (!userId) return true;
   if (isAccountDeleted) return true;
   if (syncedUserId !== userId) return true;
+  if (hasCloudDocument === false && isDeferredUntouchedGuest) return true;
   if (lastSyncedSerialized !== null && currentSerialized === lastSyncedSerialized) return true;
   return false;
+}
+
+export interface CloudSyncLifecycleDeps {
+  subscribe: (
+    onUpdate: (result: CloudProgressResult) => void,
+    onError: (error: unknown) => void
+  ) => () => void;
+  fetchOnce: () => Promise<CloudProgressResult>;
+  onResult: (result: CloudProgressResult) => void;
+  isDocumentHidden?: () => boolean;
+}
+
+export interface CloudSyncLifecycleController {
+  start: () => void;
+  handleVisibilityChange: () => void;
+  handleWindowFocus: () => void;
+  dispose: () => void;
+  isSubscribed: () => boolean;
+}
+
+/**
+ * onSnapshot リアルタイム購読とタブ可視状態・ウィンドウフォーカス遷移を一元管理する。
+ * 購読開始時および購読継続中の重複 getDoc（fetchOnce）発行を防ぎ、
+ * onSnapshot がエラーになった場合のみフォールバックとして単発取得を実行する。
+ */
+export function createCloudSyncLifecycleController(
+  deps: CloudSyncLifecycleDeps
+): CloudSyncLifecycleController {
+  let unsubscribe: (() => void) | null = null;
+  let inFlightFetch: Promise<void> | null = null;
+  let disposed = false;
+
+  const stopSubscription = () => {
+    if (unsubscribe) {
+      const fn = unsubscribe;
+      unsubscribe = null;
+      fn();
+    }
+  };
+
+  const runFallbackFetchOnce = (): Promise<void> => {
+    if (disposed) return Promise.resolve();
+    if (inFlightFetch) return inFlightFetch;
+
+    const p = deps
+      .fetchOnce()
+      .then((result) => {
+        if (!disposed) {
+          deps.onResult(result);
+        }
+      })
+      .catch((err) => {
+        console.warn('[firestoreSync] Fallback cloud fetch failed:', err);
+      })
+      .finally(() => {
+        if (inFlightFetch === p) {
+          inFlightFetch = null;
+        }
+      });
+
+    inFlightFetch = p;
+    return p;
+  };
+
+  const ensureSubscribed = () => {
+    if (disposed) return;
+    if (deps.isDocumentHidden?.()) return;
+    if (unsubscribe) return;
+
+    let didErrorSynchronously = false;
+    const unsub = deps.subscribe(
+      (result) => {
+        if (!disposed) {
+          deps.onResult(result);
+        }
+      },
+      () => {
+        didErrorSynchronously = true;
+        stopSubscription();
+        void runFallbackFetchOnce();
+      }
+    );
+
+    if (!didErrorSynchronously && !disposed) {
+      unsubscribe = unsub;
+    } else {
+      unsub();
+    }
+  };
+
+  return {
+    start: () => {
+      ensureSubscribed();
+    },
+    handleVisibilityChange: () => {
+      if (deps.isDocumentHidden?.()) {
+        stopSubscription();
+      } else {
+        ensureSubscribed();
+      }
+    },
+    handleWindowFocus: () => {
+      ensureSubscribed();
+    },
+    dispose: () => {
+      disposed = true;
+      stopSubscription();
+    },
+    isSubscribed: () => unsubscribe !== null,
+  };
 }
 
 export interface UserSummaryFields {

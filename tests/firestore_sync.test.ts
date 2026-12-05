@@ -2,8 +2,11 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateUserSummary,
+  createCloudSyncLifecycleController,
   fetchUserProgressFromFirestore,
+  isUntouchedInitialProgress,
   saveUserProgressToFirestore,
+  shouldDeferInitialGuestCloudCreate,
   subscribeUserProgressFromFirestore,
   markAccountDeletedInFirestore,
   restoreAccountInFirestore,
@@ -13,6 +16,7 @@ import {
   shouldSkipCloudSave,
   createInitialUserProgress,
   shouldResetProgressForUserSwitch,
+  type CloudProgressResult,
 } from '../src/lib/firestoreSync.ts';
 import type { UserProgress } from '../src/types/index.ts';
 
@@ -790,5 +794,178 @@ describe('User registration timestamp (createdAt) & auth metadata persistence (I
       ),
       false
     );
+  });
+});
+
+describe('Free-tier write deferral & duplicate read elimination (Issue #164)', () => {
+  test('shouldDeferInitialGuestCloudCreate defers untouched bouncing guests (even if todayPhraseIds was rolled) until real action or SSO link', () => {
+    const fresh = createInitialUserProgress('2026-12-05');
+    assert.strictEqual(isUntouchedInitialProgress(fresh), true);
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(fresh, {
+        isAnonymous: true,
+        providerId: 'anonymous',
+      }),
+      true
+    );
+
+    // 調教画面を開いて日替わり問題IDが選出されただけで1問も完了せず離脱した場合は未操作として遅延維持
+    const rolledOnly: UserProgress = {
+      ...fresh,
+      todayPhraseIds: ['p1', 'p2', 'p3'],
+    };
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(rolledOnly, {
+        isAnonymous: true,
+        providerId: 'anonymous',
+      }),
+      true
+    );
+    assert.strictEqual(
+      shouldSkipCloudSave({
+        userId: 'bounce_guest_164',
+        syncedUserId: 'bounce_guest_164',
+        currentSerialized: JSON.stringify(rolledOnly),
+        lastSyncedSerialized: JSON.stringify(fresh),
+        hasCloudDocument: false,
+        isDeferredUntouchedGuest: true,
+      }),
+      true
+    );
+
+    // 1. 愛馬名・毛色・路線のいずれかを変更した場合は保存対象（false）になること
+    const renamed: UserProgress = {
+      ...fresh,
+      horseName: 'ディープインパクト',
+      careerHorse: { ...fresh.careerHorse, name: 'ディープインパクト' },
+    };
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(renamed, {
+        isAnonymous: true,
+        providerId: 'anonymous',
+      }),
+      false
+    );
+
+    const routeChanged: UserProgress = {
+      ...fresh,
+      careerHorse: { ...fresh.careerHorse, routeId: 'sprint' },
+    };
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(routeChanged, {
+        isAnonymous: true,
+        providerId: 'anonymous',
+      }),
+      false
+    );
+
+    // 2. 初回調教完了・ブックマーク追加時も保存対象（false）になること
+    const trained: UserProgress = {
+      ...fresh,
+      lastTrainingDate: '2026-12-05',
+      completedToday: true,
+      weekdayTrainingDays: 1,
+      streakDays: 1,
+      learnedPhraseIds: ['p1'],
+      careerHorse: { ...fresh.careerHorse, hasTrained: true },
+    };
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(trained, {
+        isAnonymous: true,
+        providerId: 'anonymous',
+      }),
+      false
+    );
+    assert.strictEqual(
+      shouldSkipCloudSave({
+        userId: 'active_guest_164',
+        syncedUserId: 'active_guest_164',
+        currentSerialized: JSON.stringify(trained),
+        lastSyncedSerialized: JSON.stringify(fresh),
+        hasCloudDocument: false,
+        isDeferredUntouchedGuest: false,
+      }),
+      false
+    );
+
+    // 3. Google / X 連携済みユーザーは初期進捗のままでも即時作成対象（false）であること
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(fresh, {
+        isAnonymous: false,
+        providerId: 'google.com',
+      }),
+      false
+    );
+    assert.strictEqual(
+      shouldDeferInitialGuestCloudCreate(fresh, {
+        isAnonymous: false,
+        providerId: 'twitter.com',
+      }),
+      false
+    );
+  });
+
+  test('createCloudSyncLifecycleController eliminates 3x duplicate getDoc reads on mount, visibilitychange, and focus', async () => {
+    let subscribeCalls = 0;
+    let unsubscribeCalls = 0;
+    let fetchOnceCalls = 0;
+    let hidden = false;
+    let latestOnError: ((err: unknown) => void) | null = null;
+    const receivedResults: CloudProgressResult[] = [];
+
+    const controller = createCloudSyncLifecycleController({
+      subscribe: (onUpdate, onError) => {
+        subscribeCalls += 1;
+        latestOnError = onError;
+        onUpdate({ progress: null, isDeleted: false, exists: false });
+        return () => {
+          unsubscribeCalls += 1;
+        };
+      },
+      fetchOnce: async () => {
+        fetchOnceCalls += 1;
+        return { progress: null, isDeleted: false, exists: false };
+      },
+      onResult: (res) => {
+        receivedResults.push(res);
+      },
+      isDocumentHidden: () => hidden,
+    });
+
+    // 初回マウント（可視状態）: onSnapshot 購読1回のみ、冗長な getDoc は 0 回
+    controller.start();
+    assert.strictEqual(subscribeCalls, 1);
+    assert.strictEqual(fetchOnceCalls, 0);
+    assert.strictEqual(controller.isSubscribed(), true);
+    assert.strictEqual(receivedResults.length, 1);
+
+    // 可視のままウィンドウフォーカスイベントが複数回発火しても getDoc も再購読も走らないこと
+    controller.handleWindowFocus();
+    controller.handleWindowFocus();
+    assert.strictEqual(subscribeCalls, 1);
+    assert.strictEqual(fetchOnceCalls, 0);
+
+    // タブ非表示 -> タブ再表示（visibilitychange と focus が同時発火）: 再購読1回のみ、getDoc は 0 回
+    hidden = true;
+    controller.handleVisibilityChange();
+    assert.strictEqual(unsubscribeCalls, 1);
+    assert.strictEqual(controller.isSubscribed(), false);
+
+    hidden = false;
+    controller.handleVisibilityChange();
+    controller.handleWindowFocus();
+    assert.strictEqual(subscribeCalls, 2);
+    assert.strictEqual(fetchOnceCalls, 0);
+    assert.strictEqual(controller.isSubscribed(), true);
+
+    // onSnapshot がエラーになった場合のみフォールバックの fetchOnce が 1 回だけ実行されること
+    assert.ok(latestOnError !== null);
+    (latestOnError as (err: unknown) => void)(new Error('WebChannel disconnected'));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(unsubscribeCalls, 2);
+    assert.strictEqual(fetchOnceCalls, 1);
+    assert.strictEqual(controller.isSubscribed(), false);
+
+    controller.dispose();
   });
 });

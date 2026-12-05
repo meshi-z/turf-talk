@@ -2,11 +2,15 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase.ts';
 import { isDevOrLocalhost } from './environment.ts';
@@ -21,6 +25,7 @@ import { INITIAL_PHRASES } from '../data/phrases.ts';
 
 export const CONTENT_DEPLETION_THRESHOLD_REMAINING = 10;
 export const CONTENT_DEPLETION_ALERT_PERCENT = 15.0;
+export const DEFAULT_ADMIN_USERS_PAGE_SIZE = 200;
 const ADMIN_LOCAL_PHRASES_KEY = 'turftalk_admin_cloud_phrases_v1';
 
 export interface AdminUserSummary {
@@ -511,37 +516,138 @@ export function calculateAdminInsights(
   };
 }
 
-/**
- * 管理者向けに全ユーザーの進捗・愛馬一覧を Firestore から取得する
- */
-export async function fetchAllUsersForAdmin(): Promise<AdminUserSummary[]> {
-  const isDev = isDevOrTestEnvironment();
-  if (!isFirebaseConfigured() || !db) {
-    if (isDev) {
-      return [...MOCK_ADMIN_USERS];
+export interface AdminRawUserDocRecord {
+  id: string;
+  data: Record<string, unknown>;
+  cursorToken?: unknown;
+}
+
+export interface FetchUsersPageDeps {
+  isConfigured?: () => boolean;
+  isDev?: () => boolean;
+  queryDocs?: (params: {
+    pageSize: number;
+    cursor: unknown | null;
+  }) => Promise<AdminRawUserDocRecord[]>;
+}
+
+export interface AdminUsersPageResult {
+  users: AdminUserSummary[];
+  nextCursor: unknown | null;
+  hasMore: boolean;
+}
+
+export function normalizeAdminUsersPageSize(rawPageSize?: number): number {
+  if (typeof rawPageSize !== 'number' || !Number.isFinite(rawPageSize)) {
+    return DEFAULT_ADMIN_USERS_PAGE_SIZE;
+  }
+  return Math.max(1, Math.floor(rawPageSize));
+}
+
+export function mergeAdminUserPages(
+  existing: readonly AdminUserSummary[],
+  incoming: readonly AdminUserSummary[]
+): AdminUserSummary[] {
+  const merged = [...existing];
+  const seen = new Set(existing.map((u) => u.uid));
+  for (const user of incoming) {
+    if (!seen.has(user.uid)) {
+      seen.add(user.uid);
+      merged.push(user);
     }
-    return [];
+  }
+  return merged;
+}
+
+/**
+ * 管理者向けにユーザーの進捗・愛馬一覧をページ単位（limit + startAfter）で Firestore から取得する
+ */
+export async function fetchUsersPageForAdmin(options?: {
+  pageSize?: number;
+  cursor?: unknown | null;
+  deps?: FetchUsersPageDeps;
+}): Promise<AdminUsersPageResult> {
+  const pageSize = normalizeAdminUsersPageSize(options?.pageSize);
+  const cursor = options?.cursor ?? null;
+  const isDev = options?.deps?.isDev ? options.deps.isDev() : isDevOrTestEnvironment();
+  const configured = options?.deps?.isConfigured
+    ? options.deps.isConfigured()
+    : isFirebaseConfigured() && Boolean(db);
+
+  if (!configured) {
+    if (isDev) {
+      const startIdx = typeof cursor === 'number' && cursor >= 0 ? cursor : 0;
+      const slice = MOCK_ADMIN_USERS.slice(startIdx, startIdx + pageSize);
+      const nextIdx = startIdx + slice.length;
+      const hasMore = nextIdx < MOCK_ADMIN_USERS.length;
+      return {
+        users: [...slice],
+        nextCursor: hasMore ? nextIdx : null,
+        hasMore,
+      };
+    }
+    return { users: [], nextCursor: null, hasMore: false };
   }
 
   try {
-    const usersCol = collection(db, 'users');
-    const q = query(usersCol, orderBy('lastActiveAt', 'desc'));
-    const snapshot = await getDocs(q);
+    let records: AdminRawUserDocRecord[];
+    if (options?.deps?.queryDocs) {
+      records = await options.deps.queryDocs({ pageSize, cursor });
+    } else {
+      if (!db) {
+        return { users: [], nextCursor: null, hasMore: false };
+      }
+      const usersCol = collection(db, 'users');
+      const constraints: QueryConstraint[] = [orderBy('lastActiveAt', 'desc')];
+      if (cursor) {
+        constraints.push(startAfter(cursor as QueryDocumentSnapshot));
+      }
+      constraints.push(limit(pageSize));
+      const q = query(usersCol, ...constraints);
+      const snapshot = await getDocs(q);
+      records = snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+        cursorToken: docSnap,
+      }));
+    }
 
-    const summaries: AdminUserSummary[] = [];
-    snapshot.forEach((docSnap) => {
-      const summary = parseUserDocumentToAdminSummary(docSnap.id, docSnap.data());
-      summaries.push(summary);
-    });
+    const summaries = records.map((rec) =>
+      parseUserDocumentToAdminSummary(rec.id, rec.data)
+    );
+    const hasMore = records.length >= pageSize;
+    const lastRecord = records.length > 0 ? records[records.length - 1] : null;
+    const nextCursor = hasMore && lastRecord ? (lastRecord.cursorToken ?? lastRecord.id) : null;
 
-    return summaries;
+    return {
+      users: summaries,
+      nextCursor,
+      hasMore,
+    };
   } catch (err) {
     console.warn('[AdminService] Firestore users fetch failed:', err);
-    if (isDev) {
-      return [...MOCK_ADMIN_USERS];
+    if (isDev && !cursor) {
+      const slice = MOCK_ADMIN_USERS.slice(0, pageSize);
+      const hasMore = slice.length < MOCK_ADMIN_USERS.length;
+      return {
+        users: [...slice],
+        nextCursor: hasMore ? slice.length : null,
+        hasMore,
+      };
     }
-    return [];
+    return { users: [], nextCursor: null, hasMore: false };
   }
+}
+
+/**
+ * 管理者向けにユーザーの進捗・愛馬一覧を上限付き（デフォルト 200 件）で Firestore から取得する
+ */
+export async function fetchAllUsersForAdmin(
+  maxCount: number = DEFAULT_ADMIN_USERS_PAGE_SIZE,
+  deps?: FetchUsersPageDeps
+): Promise<AdminUserSummary[]> {
+  const page = await fetchUsersPageForAdmin({ pageSize: maxCount, deps });
+  return page.users;
 }
 
 /**

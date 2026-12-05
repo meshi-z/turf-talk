@@ -99,7 +99,7 @@ test('pwa: localStorage dismiss state persistence works safely', () => {
   }
 });
 
-test('pwa: vite.config.ts contains VitePWA configuration with workbox caching rules', () => {
+test('pwa: vite.config.ts contains VitePWA configuration with lightweight precache and image runtimeCaching (Issue #164)', () => {
   const configPath = path.join(rootDir, 'vite.config.ts');
   const content = fs.readFileSync(configPath, 'utf-8');
 
@@ -109,9 +109,16 @@ test('pwa: vite.config.ts contains VitePWA configuration with workbox caching ru
   assert.ok(content.includes('fonts.googleapis.com') || content.includes('googleapis'));
   assert.ok(content.includes('fonts.gstatic.com') || content.includes('gstatic'));
   assert.match(content, /globPatterns:\s*\[[^\]]*webmanifest/);
+  assert.doesNotMatch(
+    content,
+    /globPatterns:\s*\[[^\]]*(?:jpg|jpeg)/i,
+    'Large horse/background JPEGs must not be bulk-precached on first visit'
+  );
+  assert.match(content, /globIgnores:\s*\[[^\]]*og-image\.png/);
+  assert.match(content, /cacheName:\s*['"]turftalk-image-assets['"]/);
 });
 
-test('pwa: build artifacts dist contains sw.js and registerSW.js', () => {
+test('pwa: build artifacts dist contains sw.js and registerSW.js without bulky JPEG/OGP precache', () => {
   const distDir = path.join(rootDir, 'dist');
   if (!fs.existsSync(distDir)) {
     // If not built yet, skip gracefully
@@ -126,4 +133,23 @@ test('pwa: build artifacts dist contains sw.js and registerSW.js', () => {
 
   const swContent = fs.readFileSync(swPath, 'utf-8');
   assert.match(swContent, /workbox|precache/i);
+  assert.match(swContent, /turftalk-image-assets/);
+  assert.doesNotMatch(
+    swContent,
+    /url:\s*["'][^"']*\.jpe?g["']/i,
+    'sw.js precache manifest must not include .jpg/.jpeg illustrations'
+  );
+  assert.doesNotMatch(
+    swContent,
+    /url:\s*["'][^"']*og-image\.png["']/i,
+    'sw.js precache manifest must not include og-image.png'
+  );
+
+  // Ensure precacheAndRoute has no duplicate URLs
+  const precacheUrls = Array.from(swContent.matchAll(/\{url:"([^"]+)"/g), (m) => m[1]);
+  assert.equal(
+    new Set(precacheUrls).size,
+    precacheUrls.length,
+    'precacheAndRoute must not contain duplicate asset entries'
+  );
 });

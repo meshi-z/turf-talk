@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   calculateAdminInsights,
+  DEFAULT_ADMIN_USERS_PAGE_SIZE,
   fetchAllCloudPhrasesForAdmin,
-  fetchAllUsersForAdmin,
+  fetchUsersPageForAdmin,
   getRouteLabel,
+  mergeAdminUserPages,
   resolveEffectiveUserProgressPercent,
   restoreUserAccountByAdmin,
   saveCloudPhraseByAdmin,
@@ -43,6 +45,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('analytics');
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [nextUsersCursor, setNextUsersCursor] = useState<unknown | null>(null);
+  const [hasMoreUsers, setHasMoreUsers] = useState<boolean>(false);
+  const [isLoadingMoreUsers, setIsLoadingMoreUsers] = useState<boolean>(false);
   const [cloudPhrases, setCloudPhrases] = useState<AdminCloudPhrase[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -76,11 +81,13 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [userData, phraseData] = await Promise.all([
-        fetchAllUsersForAdmin(),
+      const [userPage, phraseData] = await Promise.all([
+        fetchUsersPageForAdmin({ pageSize: DEFAULT_ADMIN_USERS_PAGE_SIZE }),
         fetchAllCloudPhrasesForAdmin(),
       ]);
-      setUsers(userData);
+      setUsers(userPage.users);
+      setNextUsersCursor(userPage.nextCursor);
+      setHasMoreUsers(userPage.hasMore);
       setCloudPhrases(phraseData);
     } catch (e) {
       console.warn('[AdminDashboard] Failed to load dashboard data:', e);
@@ -88,6 +95,25 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
       setIsLoading(false);
     }
   }, []);
+
+  const handleLoadMoreUsers = async () => {
+    if (!hasMoreUsers || isLoadingMoreUsers || nextUsersCursor === null) return;
+    setIsLoadingMoreUsers(true);
+    try {
+      const nextPage = await fetchUsersPageForAdmin({
+        pageSize: DEFAULT_ADMIN_USERS_PAGE_SIZE,
+        cursor: nextUsersCursor,
+      });
+      setUsers((prev) => mergeAdminUserPages(prev, nextPage.users));
+      setNextUsersCursor(nextPage.nextCursor);
+      setHasMoreUsers(nextPage.hasMore);
+    } catch (e) {
+      console.warn('[AdminDashboard] Failed to load more users:', e);
+      showFeedback('追加ユーザーの読み込みに失敗しました', 'error');
+    } finally {
+      setIsLoadingMoreUsers(false);
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -333,9 +359,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         {/* 共通KPIサマリーグリッド */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="bg-white border border-[#D8CEBE] rounded p-2.5 shadow-xs">
-            <span className="text-[10px] text-stone-700 font-bold block">総ユーザー数</span>
+            <span className="text-[10px] text-stone-700 font-bold block">
+              {hasMoreUsers ? '読込済ユーザー数' : '総ユーザー数'}
+            </span>
             <div className="text-lg font-bold font-racing-num text-[#071D13] mt-0.5">
-              {insights.totalUsers}{' '}
+              {insights.totalUsers}
+              {hasMoreUsers ? '+' : ''}{' '}
               <span className="text-[11px] font-normal text-stone-700">人</span>
             </div>
             <span className="text-[10px] text-stone-600">
@@ -375,6 +404,27 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             </span>
           </div>
         </div>
+
+        {/* ページネーション通知バー（未読込の続きがある場合） */}
+        {hasMoreUsers && (
+          <div className="bg-[#FAF8F3] border border-[#D8CEBE] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-stone-700">
+              Firestore 読取枠保護のため、最終アクセス順で最新{' '}
+              <strong className="font-racing-num text-[#071D13]">{users.length}</strong>{' '}
+              件を読み込んでいます。
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleLoadMoreUsers()}
+              disabled={isLoadingMoreUsers}
+              className="bg-[#0D3322] hover:bg-[#164631] text-[#FAF8F3] text-xs font-bold px-3 py-1.5 rounded border border-[#C59B27]/50 transition disabled:opacity-50"
+            >
+              {isLoadingMoreUsers
+                ? '追加読込中...'
+                : `さらに ${DEFAULT_ADMIN_USERS_PAGE_SIZE} 件読み込む`}
+            </button>
+          </div>
+        )}
 
         {/* ============================================================
             TAB 1: 📊 分析・インサイト
@@ -768,6 +818,21 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                     </div>
                   );
                 })
+              )}
+
+              {hasMoreUsers && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreUsers()}
+                    disabled={isLoadingMoreUsers}
+                    className="bg-white hover:bg-[#FAF8F3] text-[#071D13] text-xs font-bold px-4 py-2 rounded-lg border border-[#D8CEBE] shadow-xs transition disabled:opacity-50"
+                  >
+                    {isLoadingMoreUsers
+                      ? '追加ユーザーを読み込み中...'
+                      : `さらに ${DEFAULT_ADMIN_USERS_PAGE_SIZE} 件のユーザーを読み込む`}
+                  </button>
+                </div>
               )}
             </div>
           </div>

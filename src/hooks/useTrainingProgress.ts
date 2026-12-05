@@ -47,11 +47,13 @@ import {
   logPhraseBookmarked,
 } from '../lib/analytics.ts';
 import {
+  createCloudSyncLifecycleController,
   fetchUserProgressFromFirestore,
   saveUserProgressToFirestore,
   subscribeUserProgressFromFirestore,
   updateUserAuthMetaInFirestore,
   shouldSyncUserAuthMeta,
+  shouldDeferInitialGuestCloudCreate,
   normalizeUserProgress,
   shouldSkipCloudSave,
   createInitialUserProgress,
@@ -127,6 +129,7 @@ export function useTrainingProgress(
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
   const isAccountDeletedRef = useRef<boolean>(false);
+  const hasCloudDocumentRef = useRef<boolean>(false);
   const initialCreatingUserIdRef = useRef<string | null>(null);
   const syncedAuthMetaKeyRef = useRef<string | null>(null);
   const latestProgressRef = useRef<UserProgress>(progress);
@@ -144,6 +147,7 @@ export function useTrainingProgress(
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
       isAccountDeletedRef.current = false;
+      hasCloudDocumentRef.current = false;
       initialCreatingUserIdRef.current = null;
       syncedAuthMetaKeyRef.current = null;
       return;
@@ -153,19 +157,20 @@ export function useTrainingProgress(
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
       isAccountDeletedRef.current = false;
+      hasCloudDocumentRef.current = false;
       initialCreatingUserIdRef.current = null;
       syncedAuthMetaKeyRef.current = null;
     }
 
     let isMounted = true;
-    let unsubscribeSnapshot: (() => void) | null = null;
 
     const applyCloudResult = (result: CloudProgressResult) => {
-      if (!isMounted) return;
+      if (!isMounted || result.error) return;
 
       if (result.isDeleted) {
         const wasAlreadyDeleted = isAccountDeletedRef.current;
         isAccountDeletedRef.current = true;
+        hasCloudDocumentRef.current = true;
         syncedUserIdRef.current = userId;
         lastSyncedSerializedRef.current = JSON.stringify(latestProgressRef.current);
         if (!wasAlreadyDeleted) {
@@ -177,6 +182,7 @@ export function useTrainingProgress(
       isAccountDeletedRef.current = false;
 
       if (result.progress) {
+        hasCloudDocumentRef.current = true;
         const normalizedCloud = normalizeUserProgress(result.progress);
         const serializedCloud = JSON.stringify(normalizedCloud);
         lastSyncedSerializedRef.current = serializedCloud;
@@ -225,11 +231,17 @@ export function useTrainingProgress(
       }
 
       if (result.exists === false) {
-        // クラウド上にまだドキュメントが存在しない新規ユーザー／初連携時は、現在のローカル状態を初期保存する
+        hasCloudDocumentRef.current = false;
         syncedUserIdRef.current = userId;
         const currentProgress = latestProgressRef.current;
         const serializedCurrent = JSON.stringify(currentProgress);
         lastSyncedSerializedRef.current = serializedCurrent;
+
+        // 未連携ゲストかつ初期未操作状態の場合はクラウド初期ドキュメント作成を控え、初回アクションまたは連携時に作成する
+        if (shouldDeferInitialGuestCloudCreate(currentProgress, userMetaRef.current)) {
+          return;
+        }
+
         if (initialCreatingUserIdRef.current === userId) {
           return;
         }
@@ -241,7 +253,9 @@ export function useTrainingProgress(
           buildSummaryOptions(activePhrasesRef.current)
         )
           .then((ok) => {
-            if (!ok && initialCreatingUserIdRef.current === userId) {
+            if (ok) {
+              hasCloudDocumentRef.current = true;
+            } else if (initialCreatingUserIdRef.current === userId) {
               initialCreatingUserIdRef.current = null;
             }
           })
@@ -254,46 +268,23 @@ export function useTrainingProgress(
       }
     };
 
-    const syncFromCloudOnce = async () => {
-      try {
-        const result = await fetchUserProgressFromFirestore(userId);
-        applyCloudResult(result);
-      } catch (err) {
-        console.warn('[useTrainingProgress] Cloud fetch failed:', err);
-      }
-    };
+    const syncController = createCloudSyncLifecycleController({
+      subscribe: (onUpdate, onError) =>
+        subscribeUserProgressFromFirestore(userId, onUpdate, onError),
+      fetchOnce: () => fetchUserProgressFromFirestore(userId),
+      onResult: applyCloudResult,
+      isDocumentHidden: () =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden',
+    });
 
-    const startSubscription = () => {
-      if (unsubscribeSnapshot) return;
-      unsubscribeSnapshot = subscribeUserProgressFromFirestore(userId, applyCloudResult);
-    };
-
-    const stopSubscription = () => {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
-        unsubscribeSnapshot = null;
-      }
-    };
-
-    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-      startSubscription();
-    }
-    void syncFromCloudOnce();
+    syncController.start();
 
     const handleVisibilityChange = () => {
-      if (typeof document === 'undefined') return;
-      if (document.visibilityState === 'hidden') {
-        stopSubscription();
-      } else if (document.visibilityState === 'visible') {
-        startSubscription();
-        void syncFromCloudOnce();
-      }
+      syncController.handleVisibilityChange();
     };
 
     const handleWindowFocus = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      startSubscription();
-      void syncFromCloudOnce();
+      syncController.handleWindowFocus();
     };
 
     if (typeof document !== 'undefined') {
@@ -305,7 +296,7 @@ export function useTrainingProgress(
 
     return () => {
       isMounted = false;
-      stopSubscription();
+      syncController.dispose();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -326,6 +317,10 @@ export function useTrainingProgress(
     } catch {
       // 保存エラーは無視
     }
+    const isDeferredUntouchedGuest = shouldDeferInitialGuestCloudCreate(
+      progress,
+      userMetaRef.current
+    );
     if (
       shouldSkipCloudSave({
         userId,
@@ -333,6 +328,8 @@ export function useTrainingProgress(
         currentSerialized: serialized,
         lastSyncedSerialized: lastSyncedSerializedRef.current,
         isAccountDeleted: isAccountDeletedRef.current,
+        hasCloudDocument: hasCloudDocumentRef.current,
+        isDeferredUntouchedGuest,
       })
     ) {
       return;
@@ -343,9 +340,20 @@ export function useTrainingProgress(
       progress,
       userMetaRef.current,
       buildSummaryOptions(activePhrasesRef.current)
-    ).catch((err) => {
-      console.warn('[useTrainingProgress] Background cloud sync failed:', err);
-    });
+    )
+      .then((ok) => {
+        if (ok) {
+          hasCloudDocumentRef.current = true;
+        } else if (lastSyncedSerializedRef.current === serialized) {
+          lastSyncedSerializedRef.current = null;
+        }
+      })
+      .catch((err) => {
+        if (lastSyncedSerializedRef.current === serialized) {
+          lastSyncedSerializedRef.current = null;
+        }
+        console.warn('[useTrainingProgress] Background cloud sync failed:', err);
+      });
   }, [progress, userId, ownerUserId]);
 
   const actualTodayStr = getLogicalDateString();
