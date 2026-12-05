@@ -265,8 +265,13 @@ export function parseUserDocumentToAdminSummary(
   uid: string,
   data: Partial<UserDocument> | Record<string, unknown>
 ): AdminUserSummary {
-  const isAnonymous = Boolean(data.isAnonymous ?? false);
-  const providerId = typeof data.providerId === 'string' ? data.providerId : 'anonymous';
+  const providerId =
+    typeof data.providerId === 'string' && data.providerId.trim().length > 0
+      ? data.providerId.trim()
+      : 'anonymous';
+  const isLinkedProvider = providerId === 'google.com' || providerId === 'twitter.com';
+  const isAnonymous =
+    typeof data.isAnonymous === 'boolean' ? data.isAnonymous : !isLinkedProvider;
   const learnedCount = typeof data.learnedCount === 'number' ? data.learnedCount : 0;
   const progressPercent = typeof data.progressPercent === 'number' ? data.progressPercent : 0;
   const streakDays = typeof data.streakDays === 'number' ? data.streakDays : 0;

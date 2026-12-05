@@ -109,8 +109,8 @@ export interface UserDocument {
   // ── 基本プロフィール・認証情報 ──
   uid: string;
   isAnonymous: boolean;
-  providerId: 'anonymous' | 'google.com' | 'twitter.com';
-  createdAt: FirebaseFirestore.Timestamp;
+  providerId: 'anonymous' | 'google.com' | 'twitter.com' | 'offline';
+  createdAt: FirebaseFirestore.Timestamp;    // 初回ドキュメント作成時のみ serverTimestamp() で1度だけ記録し、以降の更新では上書き消去しない
   updatedAt: FirebaseFirestore.Timestamp;
   lastActiveAt: FirebaseFirestore.Timestamp; // 最終アクセス日時
   isDeleted: boolean;                        // 退会・論理削除フラグ（通常: false, 退会時: true）

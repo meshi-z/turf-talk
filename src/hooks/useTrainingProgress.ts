@@ -50,6 +50,8 @@ import {
   fetchUserProgressFromFirestore,
   saveUserProgressToFirestore,
   subscribeUserProgressFromFirestore,
+  updateUserAuthMetaInFirestore,
+  shouldSyncUserAuthMeta,
   normalizeUserProgress,
   shouldSkipCloudSave,
   createInitialUserProgress,
@@ -125,6 +127,8 @@ export function useTrainingProgress(
   const syncedUserIdRef = useRef<string | null>(null);
   const lastSyncedSerializedRef = useRef<string | null>(null);
   const isAccountDeletedRef = useRef<boolean>(false);
+  const initialCreatingUserIdRef = useRef<string | null>(null);
+  const syncedAuthMetaKeyRef = useRef<string | null>(null);
   const latestProgressRef = useRef<UserProgress>(progress);
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
   const onAccountDeletedRef = useRef<(() => void) | undefined>(onAccountDeleted);
@@ -140,6 +144,8 @@ export function useTrainingProgress(
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
       isAccountDeletedRef.current = false;
+      initialCreatingUserIdRef.current = null;
+      syncedAuthMetaKeyRef.current = null;
       return;
     }
 
@@ -147,6 +153,8 @@ export function useTrainingProgress(
       syncedUserIdRef.current = null;
       lastSyncedSerializedRef.current = null;
       isAccountDeletedRef.current = false;
+      initialCreatingUserIdRef.current = null;
+      syncedAuthMetaKeyRef.current = null;
     }
 
     let isMounted = true;
@@ -173,7 +181,46 @@ export function useTrainingProgress(
         const serializedCloud = JSON.stringify(normalizedCloud);
         lastSyncedSerializedRef.current = serializedCloud;
         syncedUserIdRef.current = userId;
+        initialCreatingUserIdRef.current = null;
         setProgress((prev) => (JSON.stringify(prev) === serializedCloud ? prev : normalizedCloud));
+
+        const currentMeta = userMetaRef.current;
+        if (
+          currentMeta &&
+          typeof currentMeta.isAnonymous === 'boolean' &&
+          currentMeta.providerId &&
+          shouldSyncUserAuthMeta(result.storedAuthMeta, currentMeta)
+        ) {
+          const metaSyncKey = `${userId}:${String(currentMeta.isAnonymous)}:${currentMeta.providerId}`;
+          if (syncedAuthMetaKeyRef.current !== metaSyncKey) {
+            syncedAuthMetaKeyRef.current = metaSyncKey;
+            updateUserAuthMetaInFirestore(
+              userId,
+              {
+                isAnonymous: currentMeta.isAnonymous,
+                providerId: currentMeta.providerId,
+              },
+              { fallbackProgress: normalizedCloud }
+            )
+              .then((ok) => {
+                if (!ok && syncedAuthMetaKeyRef.current === metaSyncKey) {
+                  syncedAuthMetaKeyRef.current = null;
+                }
+              })
+              .catch((err) => {
+                if (syncedAuthMetaKeyRef.current === metaSyncKey) {
+                  syncedAuthMetaKeyRef.current = null;
+                }
+                console.warn('[useTrainingProgress] Auth metadata sync failed:', err);
+              });
+          }
+        } else if (
+          currentMeta &&
+          typeof currentMeta.isAnonymous === 'boolean' &&
+          currentMeta.providerId
+        ) {
+          syncedAuthMetaKeyRef.current = `${userId}:${String(currentMeta.isAnonymous)}:${currentMeta.providerId}`;
+        }
         return;
       }
 
@@ -183,14 +230,27 @@ export function useTrainingProgress(
         const currentProgress = latestProgressRef.current;
         const serializedCurrent = JSON.stringify(currentProgress);
         lastSyncedSerializedRef.current = serializedCurrent;
+        if (initialCreatingUserIdRef.current === userId) {
+          return;
+        }
+        initialCreatingUserIdRef.current = userId;
         saveUserProgressToFirestore(
           userId,
           currentProgress,
           userMetaRef.current,
           buildSummaryOptions(activePhrasesRef.current)
-        ).catch((err) => {
-          console.warn('[useTrainingProgress] Initial cloud document creation failed:', err);
-        });
+        )
+          .then((ok) => {
+            if (!ok && initialCreatingUserIdRef.current === userId) {
+              initialCreatingUserIdRef.current = null;
+            }
+          })
+          .catch((err) => {
+            if (initialCreatingUserIdRef.current === userId) {
+              initialCreatingUserIdRef.current = null;
+            }
+            console.warn('[useTrainingProgress] Initial cloud document creation failed:', err);
+          });
       }
     };
 

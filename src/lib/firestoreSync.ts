@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from './firebase.ts';
+import { auth, db, isFirebaseConfigured } from './firebase.ts';
 import {
   getLogicalDateString,
   getLogicalWeekMonday,
@@ -12,11 +12,17 @@ import { validateAndSanitizeProgress } from './securityValidator.ts';
 import { getMergedPhrases } from './phraseSync.ts';
 import type { UserProgress } from '../types/index.ts';
 
+export interface StoredUserAuthMeta {
+  isAnonymous?: boolean;
+  providerId?: string;
+}
+
 export interface CloudProgressResult {
   progress: UserProgress | null;
   isDeleted: boolean;
   exists?: boolean;
   error?: boolean;
+  storedAuthMeta?: StoredUserAuthMeta;
 }
 
 export interface CloudSaveGuardParams {
@@ -312,11 +318,20 @@ export async function fetchUserProgressFromFirestore(
     }
 
     const data = snap.data() as Partial<UserDocument>;
+    const storedAuthMeta: StoredUserAuthMeta = {
+      isAnonymous: typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined,
+      providerId: typeof data.providerId === 'string' ? data.providerId : undefined,
+    };
     if (data.isDeleted) {
-      return { progress: null, isDeleted: true, exists: true };
+      return { progress: null, isDeleted: true, exists: true, storedAuthMeta };
     }
 
-    return { progress: data.progressData || null, isDeleted: false, exists: true };
+    return {
+      progress: data.progressData || null,
+      isDeleted: false,
+      exists: true,
+      storedAuthMeta,
+    };
   } catch (error) {
     console.warn('[firestoreSync] Failed to fetch user progress:', error);
     return { progress: null, isDeleted: false, error: true };
@@ -346,8 +361,12 @@ export function subscribeUserProgressFromFirestore(
         }
 
         const data = snap.data() as Partial<UserDocument>;
+        const storedAuthMeta: StoredUserAuthMeta = {
+          isAnonymous: typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined,
+          providerId: typeof data.providerId === 'string' ? data.providerId : undefined,
+        };
         if (data.isDeleted) {
-          onUpdate({ progress: null, isDeleted: true, exists: true });
+          onUpdate({ progress: null, isDeleted: true, exists: true, storedAuthMeta });
           return;
         }
 
@@ -355,6 +374,7 @@ export function subscribeUserProgressFromFirestore(
           progress: data.progressData || null,
           isDeleted: false,
           exists: true,
+          storedAuthMeta,
         });
       },
       (error) => {
@@ -377,6 +397,88 @@ export function subscribeUserProgressFromFirestore(
 export interface UserAuthMeta {
   isAnonymous?: boolean;
   providerId?: string;
+}
+
+/**
+ * クラウド上に保存されている認証メタデータが現在の認証状態と不一致（または未設定）であり、
+ * 補完・更新が必要かどうかを判定する
+ */
+export function shouldSyncUserAuthMeta(
+  stored: StoredUserAuthMeta | undefined,
+  desired: UserAuthMeta | undefined
+): boolean {
+  if (!desired || typeof desired.isAnonymous !== 'boolean' || !desired.providerId) {
+    return false;
+  }
+  if (desired.providerId === 'offline') {
+    return false;
+  }
+  return (
+    stored?.isAnonymous !== desired.isAnonymous || stored?.providerId !== desired.providerId
+  );
+}
+
+function resolveEffectiveAuthMeta(
+  uid: string,
+  userMeta?: UserAuthMeta,
+  fallbackForCreate: boolean = false
+): StoredUserAuthMeta {
+  if (userMeta && (typeof userMeta.isAnonymous === 'boolean' || Boolean(userMeta.providerId))) {
+    const providerId =
+      typeof userMeta.providerId === 'string' && userMeta.providerId.trim().length > 0
+        ? userMeta.providerId.trim()
+        : userMeta.isAnonymous === true
+          ? 'anonymous'
+          : undefined;
+    const isLinkedProvider = providerId === 'google.com' || providerId === 'twitter.com';
+    const isAnonymous =
+      typeof userMeta.isAnonymous === 'boolean'
+        ? userMeta.isAnonymous
+        : providerId !== undefined
+          ? !isLinkedProvider
+          : undefined;
+    return { isAnonymous, providerId };
+  }
+
+  const currentAuthUser = auth?.currentUser;
+  if (currentAuthUser && currentAuthUser.uid === uid) {
+    const linkedProvider = currentAuthUser.providerData?.find(
+      (p) => p.providerId.includes('google') || p.providerId.includes('twitter')
+    );
+    if (!currentAuthUser.isAnonymous && linkedProvider) {
+      return {
+        isAnonymous: false,
+        providerId: linkedProvider.providerId.includes('google') ? 'google.com' : 'twitter.com',
+      };
+    }
+    return {
+      isAnonymous: true,
+      providerId: 'anonymous',
+    };
+  }
+
+  if (fallbackForCreate) {
+    return {
+      isAnonymous: true,
+      providerId: 'anonymous',
+    };
+  }
+
+  return {};
+}
+
+const userWriteQueues = new Map<string, Promise<unknown>>();
+
+function enqueueUserWrite<T>(uid: string, task: () => Promise<T>): Promise<T> {
+  const prev = userWriteQueues.get(uid) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (userWriteQueues.get(uid) === tracked) {
+      userWriteQueues.delete(uid);
+    }
+  });
+  userWriteQueues.set(uid, tracked);
+  return next;
 }
 
 export interface FirestoreWriteDeps {
@@ -437,8 +539,53 @@ export function hasValidStoredUserDocument(data: Record<string, unknown> | undef
   return !validateAndSanitizeProgress(data.progressData as UserProgress).hasTampered;
 }
 
+async function saveUserProgressInternal(
+  uid: string,
+  progress: UserProgress,
+  userMeta?: UserAuthMeta,
+  summaryOptions?: number | SummaryCalcOptions,
+  deps?: FirestoreWriteDeps,
+  preReadSnapshot?: { exists: boolean; data?: Record<string, unknown> }
+): Promise<boolean> {
+  try {
+    const existing = preReadSnapshot ?? (await readUserDocSnapshot(uid, deps));
+    const safeProgress = validateAndSanitizeProgress(progress).sanitized;
+    const summary = calculateUserSummary(safeProgress, summaryOptions);
+    const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
+    const resolvedMeta = resolveEffectiveAuthMeta(uid, userMeta, !existing.exists);
+
+    const payload: Record<string, unknown> = {
+      uid,
+      ...summary,
+      progressData: safeProgress,
+      updatedAt: makeTimestamp(),
+      lastActiveAt: makeTimestamp(),
+      isDeleted: false,
+      deletedAt: null,
+    };
+
+    if (!existing.exists) {
+      payload.createdAt = makeTimestamp();
+    }
+
+    if (resolvedMeta.isAnonymous !== undefined) {
+      payload.isAnonymous = resolvedMeta.isAnonymous;
+    }
+    if (resolvedMeta.providerId) {
+      payload.providerId = resolvedMeta.providerId;
+    }
+
+    await writeUserDocPayload(uid, payload, deps);
+    return true;
+  } catch (error) {
+    console.warn('[firestoreSync] Failed to save user progress:', error);
+    return false;
+  }
+}
+
 /**
- * ユーザーの進捗データを Firestore に保存（サニタイズ＋サマリー値自動更新）する
+ * ユーザーの進捗データを Firestore に保存（サニタイズ＋サマリー値自動更新）する。
+ * 初回作成時のみ createdAt を記録し、以降の更新では上書きせず保持する。
  */
 export async function saveUserProgressToFirestore(
   uid: string,
@@ -452,34 +599,9 @@ export async function saveUserProgressToFirestore(
     return false;
   }
 
-  try {
-    const safeProgress = validateAndSanitizeProgress(progress).sanitized;
-    const summary = calculateUserSummary(safeProgress, summaryOptions);
-    const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
-
-    const payload: Record<string, unknown> = {
-      uid,
-      ...summary,
-      progressData: safeProgress,
-      updatedAt: makeTimestamp(),
-      lastActiveAt: makeTimestamp(),
-      isDeleted: false,
-      deletedAt: null,
-    };
-
-    if (userMeta?.isAnonymous !== undefined) {
-      payload.isAnonymous = userMeta.isAnonymous;
-    }
-    if (userMeta?.providerId) {
-      payload.providerId = userMeta.providerId;
-    }
-
-    await writeUserDocPayload(uid, payload, deps);
-    return true;
-  } catch (error) {
-    console.warn('[firestoreSync] Failed to save user progress:', error);
-    return false;
-  }
+  return enqueueUserWrite(uid, () =>
+    saveUserProgressInternal(uid, progress, userMeta, summaryOptions, deps)
+  );
 }
 
 /**
@@ -494,37 +616,45 @@ export async function markAccountDeletedInFirestore(
     return false;
   }
 
-  try {
-    const existing = await readUserDocSnapshot(uid, deps);
-    const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
-    const hasCompleteFields = existing.exists && hasValidStoredUserDocument(existing.data);
-    const baseProgress =
-      existing.data?.progressData && typeof existing.data.progressData === 'object'
-        ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
-        : validateAndSanitizeProgress(createInitialUserProgress()).sanitized;
-    const fallbackFields = hasCompleteFields
-      ? {}
-      : {
-          uid,
-          ...calculateUserSummary(baseProgress),
-          progressData: baseProgress,
-          lastActiveAt: makeTimestamp(),
-        };
+  return enqueueUserWrite(uid, async () => {
+    try {
+      const existing = await readUserDocSnapshot(uid, deps);
+      const makeTimestamp = deps?.createTimestamp ?? serverTimestamp;
+      const hasCompleteFields = existing.exists && hasValidStoredUserDocument(existing.data);
+      const baseProgress =
+        existing.data?.progressData && typeof existing.data.progressData === 'object'
+          ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
+          : validateAndSanitizeProgress(createInitialUserProgress()).sanitized;
+      const resolvedMeta = resolveEffectiveAuthMeta(uid, undefined, !existing.exists);
+      const fallbackFields = hasCompleteFields
+        ? {}
+        : {
+            uid,
+            ...calculateUserSummary(baseProgress),
+            progressData: baseProgress,
+            lastActiveAt: makeTimestamp(),
+            ...(!existing.exists ? { createdAt: makeTimestamp() } : {}),
+            ...(resolvedMeta.isAnonymous !== undefined
+              ? { isAnonymous: resolvedMeta.isAnonymous }
+              : {}),
+            ...(resolvedMeta.providerId ? { providerId: resolvedMeta.providerId } : {}),
+          };
 
-    const payload: Record<string, unknown> = {
-      ...fallbackFields,
-      uid,
-      isDeleted: true,
-      deletedAt: new Date().toISOString(),
-      updatedAt: makeTimestamp(),
-    };
+      const payload: Record<string, unknown> = {
+        ...fallbackFields,
+        uid,
+        isDeleted: true,
+        deletedAt: new Date().toISOString(),
+        updatedAt: makeTimestamp(),
+      };
 
-    await writeUserDocPayload(uid, payload, deps);
-    return true;
-  } catch (error) {
-    console.warn('[firestoreSync] Failed to mark account as deleted:', error);
-    return false;
-  }
+      await writeUserDocPayload(uid, payload, deps);
+      return true;
+    } catch (error) {
+      console.warn('[firestoreSync] Failed to mark account as deleted:', error);
+      return false;
+    }
+  });
 }
 
 /**
@@ -572,32 +702,41 @@ export async function updateUserAuthMetaInFirestore(
     return false;
   }
 
-  try {
-    const existing = await readUserDocSnapshot(uid, options);
+  return enqueueUserWrite(uid, async () => {
+    try {
+      const existing = await readUserDocSnapshot(uid, options);
 
-    if (!existing.exists || !hasValidStoredUserDocument(existing.data)) {
-      const storedProgress =
-        existing.data?.progressData && typeof existing.data.progressData === 'object'
-          ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
-          : options?.fallbackProgress
-            ? normalizeUserProgress(options.fallbackProgress)
-            : createInitialUserProgress();
+      if (!existing.exists || !hasValidStoredUserDocument(existing.data)) {
+        const storedProgress =
+          existing.data?.progressData && typeof existing.data.progressData === 'object'
+            ? normalizeUserProgress(existing.data.progressData as Partial<UserProgress>)
+            : options?.fallbackProgress
+              ? normalizeUserProgress(options.fallbackProgress)
+              : createInitialUserProgress();
 
-      return await saveUserProgressToFirestore(uid, storedProgress, meta, undefined, options);
+        return await saveUserProgressInternal(
+          uid,
+          storedProgress,
+          meta,
+          undefined,
+          options,
+          existing
+        );
+      }
+
+      const makeTimestamp = options?.createTimestamp ?? serverTimestamp;
+      const payload: Record<string, unknown> = {
+        uid,
+        isAnonymous: meta.isAnonymous,
+        providerId: meta.providerId,
+        updatedAt: makeTimestamp(),
+      };
+
+      await writeUserDocPayload(uid, payload, options);
+      return true;
+    } catch (error) {
+      console.warn('[firestoreSync] Failed to update user auth metadata:', error);
+      return false;
     }
-
-    const makeTimestamp = options?.createTimestamp ?? serverTimestamp;
-    const payload: Record<string, unknown> = {
-      uid,
-      isAnonymous: meta.isAnonymous,
-      providerId: meta.providerId,
-      updatedAt: makeTimestamp(),
-    };
-
-    await writeUserDocPayload(uid, payload, options);
-    return true;
-  } catch (error) {
-    console.warn('[firestoreSync] Failed to update user auth metadata:', error);
-    return false;
-  }
+  });
 }
