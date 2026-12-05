@@ -294,6 +294,7 @@ export interface CloudSyncLifecycleController {
   start: () => void;
   handleVisibilityChange: () => void;
   handleWindowFocus: () => void;
+  handleOnline: () => void;
   dispose: () => void;
   isSubscribed: () => boolean;
 }
@@ -380,6 +381,9 @@ export function createCloudSyncLifecycleController(
       }
     },
     handleWindowFocus: () => {
+      ensureSubscribed();
+    },
+    handleOnline: () => {
       ensureSubscribed();
     },
     dispose: () => {

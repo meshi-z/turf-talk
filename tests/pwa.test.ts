@@ -111,14 +111,20 @@ test('pwa: vite.config.ts contains VitePWA configuration with lightweight precac
   assert.match(content, /globPatterns:\s*\[[^\]]*webmanifest/);
   assert.doesNotMatch(
     content,
-    /globPatterns:\s*\[[^\]]*(?:jpg|jpeg)/i,
-    'Large horse/background JPEGs must not be bulk-precached on first visit'
+    /globPatterns:\s*\[[^\]]*(?:jpg|jpeg|png|ico)/i,
+    'Large JPEGs and PWA icons must not be bulk-precached on first visit'
   );
-  assert.match(content, /globIgnores:\s*\[[^\]]*og-image\.png/);
   assert.match(content, /cacheName:\s*['"]turftalk-image-assets['"]/);
+
+  const firebaseJson = fs.readFileSync(path.join(rootDir, 'firebase.json'), 'utf-8');
+  assert.match(
+    firebaseJson,
+    /assets\/\*\*\/\*\.@\(jpg\|jpeg\|png\|webp\|svg\)/,
+    'firebase.json should set immutable long-lived Cache-Control for hashed image assets'
+  );
 });
 
-test('pwa: build artifacts dist contains sw.js and registerSW.js without bulky JPEG/OGP precache', () => {
+test('pwa: build artifacts dist contains sw.js and registerSW.js without bulky JPEG/PNG/OGP precache', () => {
   const distDir = path.join(rootDir, 'dist');
   if (!fs.existsSync(distDir)) {
     // If not built yet, skip gracefully
@@ -136,13 +142,8 @@ test('pwa: build artifacts dist contains sw.js and registerSW.js without bulky J
   assert.match(swContent, /turftalk-image-assets/);
   assert.doesNotMatch(
     swContent,
-    /url:\s*["'][^"']*\.jpe?g["']/i,
-    'sw.js precache manifest must not include .jpg/.jpeg illustrations'
-  );
-  assert.doesNotMatch(
-    swContent,
-    /url:\s*["'][^"']*og-image\.png["']/i,
-    'sw.js precache manifest must not include og-image.png'
+    /url:\s*["'][^"']*\.(?:jpe?g|png|ico)["']/i,
+    'sw.js precache manifest must not include .jpg/.jpeg/.png/.ico image files'
   );
 
   // Ensure precacheAndRoute has no duplicate URLs

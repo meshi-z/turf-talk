@@ -966,6 +966,12 @@ describe('Free-tier write deferral & duplicate read elimination (Issue #164)', (
     assert.strictEqual(fetchOnceCalls, 1);
     assert.strictEqual(controller.isSubscribed(), false);
 
+    // 同じ画面を開いたまま通信復帰（online イベント）した際に自動でリアルタイム購読が再開すること
+    controller.handleOnline();
+    assert.strictEqual(subscribeCalls, 3);
+    assert.strictEqual(fetchOnceCalls, 1);
+    assert.strictEqual(controller.isSubscribed(), true);
+
     controller.dispose();
   });
 });

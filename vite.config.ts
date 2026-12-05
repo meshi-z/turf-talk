@@ -24,17 +24,17 @@ export default defineConfig({
       manifest: false,
       includeAssets: [],
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
-        globIgnores: ['**/og-image.png'],
+        globPatterns: ['**/*.{js,css,html,webmanifest}'],
+        globIgnores: ['**/registerSW.js'],
         navigateFallbackDenylist: [/^\/__\//],
         runtimeCaching: [
           {
-            urlPattern: /\.(?:jpg|jpeg|png|webp)(?:\?.*)?$/i,
+            urlPattern: /\.(?:jpg|jpeg|png|webp|ico|svg)(?:\?.*)?$/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'turftalk-image-assets',
               expiration: {
-                maxEntries: 80,
+                maxEntries: 90,
                 maxAgeSeconds: 60 * 60 * 24 * 60,
               },
               cacheableResponse: {

@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -9,6 +10,7 @@ import {
   setDoc,
   startAfter,
   updateDoc,
+  where,
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
@@ -528,7 +530,9 @@ export interface FetchUsersPageDeps {
   queryDocs?: (params: {
     pageSize: number;
     cursor: unknown | null;
+    deletedOnly?: boolean;
   }) => Promise<AdminRawUserDocRecord[]>;
+  readUserByUid?: (uid: string) => Promise<AdminRawUserDocRecord | null>;
 }
 
 export interface AdminUsersPageResult {
@@ -559,46 +563,61 @@ export function mergeAdminUserPages(
   return merged;
 }
 
+function sliceMockAdminUsers(
+  source: readonly AdminUserSummary[],
+  cursor: unknown | null,
+  pageSize: number
+): AdminUsersPageResult {
+  const startIdx = typeof cursor === 'number' && cursor >= 0 ? cursor : 0;
+  const slice = source.slice(startIdx, startIdx + pageSize);
+  const nextIdx = startIdx + slice.length;
+  const hasMore = nextIdx < source.length;
+  return {
+    users: [...slice],
+    nextCursor: hasMore ? nextIdx : null,
+    hasMore,
+  };
+}
+
 /**
  * 管理者向けにユーザーの進捗・愛馬一覧をページ単位（limit + startAfter）で Firestore から取得する
  */
 export async function fetchUsersPageForAdmin(options?: {
   pageSize?: number;
   cursor?: unknown | null;
+  deletedOnly?: boolean;
   deps?: FetchUsersPageDeps;
 }): Promise<AdminUsersPageResult> {
   const pageSize = normalizeAdminUsersPageSize(options?.pageSize);
   const cursor = options?.cursor ?? null;
+  const deletedOnly = options?.deletedOnly === true;
   const isDev = options?.deps?.isDev ? options.deps.isDev() : isDevOrTestEnvironment();
   const configured = options?.deps?.isConfigured
     ? options.deps.isConfigured()
     : isFirebaseConfigured() && Boolean(db);
+  const mockPool = deletedOnly
+    ? MOCK_ADMIN_USERS.filter((u) => u.isDeleted)
+    : MOCK_ADMIN_USERS;
 
   if (!configured) {
-    if (isDev) {
-      const startIdx = typeof cursor === 'number' && cursor >= 0 ? cursor : 0;
-      const slice = MOCK_ADMIN_USERS.slice(startIdx, startIdx + pageSize);
-      const nextIdx = startIdx + slice.length;
-      const hasMore = nextIdx < MOCK_ADMIN_USERS.length;
-      return {
-        users: [...slice],
-        nextCursor: hasMore ? nextIdx : null,
-        hasMore,
-      };
-    }
-    return { users: [], nextCursor: null, hasMore: false };
+    return isDev
+      ? sliceMockAdminUsers(mockPool, cursor, pageSize)
+      : { users: [], nextCursor: null, hasMore: false };
   }
 
   try {
     let records: AdminRawUserDocRecord[];
     if (options?.deps?.queryDocs) {
-      records = await options.deps.queryDocs({ pageSize, cursor });
+      records = await options.deps.queryDocs({ pageSize, cursor, deletedOnly });
     } else {
       if (!db) {
         return { users: [], nextCursor: null, hasMore: false };
       }
       const usersCol = collection(db, 'users');
-      const constraints: QueryConstraint[] = [orderBy('lastActiveAt', 'desc')];
+      // deletedOnly 時は複合インデックス不要で動作するよう単一フィールド where + limit で取得（画面側でソート）
+      const constraints: QueryConstraint[] = deletedOnly
+        ? [where('isDeleted', '==', true)]
+        : [orderBy('lastActiveAt', 'desc')];
       if (cursor) {
         constraints.push(startAfter(cursor as QueryDocumentSnapshot));
       }
@@ -626,16 +645,66 @@ export async function fetchUsersPageForAdmin(options?: {
     };
   } catch (err) {
     console.warn('[AdminService] Firestore users fetch failed:', err);
-    if (isDev && !cursor) {
-      const slice = MOCK_ADMIN_USERS.slice(0, pageSize);
-      const hasMore = slice.length < MOCK_ADMIN_USERS.length;
-      return {
-        users: [...slice],
-        nextCursor: hasMore ? slice.length : null,
-        hasMore,
-      };
+    return isDev
+      ? sliceMockAdminUsers(mockPool, cursor, pageSize)
+      : { users: [], nextCursor: null, hasMore: false };
+  }
+}
+
+/**
+ * 管理者向けに退会済み（isDeleted == true）ユーザーを上限付きで取得する
+ */
+export async function fetchDeletedUsersForAdmin(
+  maxCount: number = DEFAULT_ADMIN_USERS_PAGE_SIZE,
+  deps?: FetchUsersPageDeps
+): Promise<AdminUserSummary[]> {
+  const page = await fetchUsersPageForAdmin({
+    pageSize: maxCount,
+    deletedOnly: true,
+    deps,
+  });
+  return page.users;
+}
+
+/**
+ * 管理者向けに特定 UID のユーザードキュメントを 1 件直接取得する（上位 200 件外の退会・休眠ユーザー検索用）
+ */
+export async function fetchUserByUidForAdmin(
+  rawUid: string,
+  deps?: FetchUsersPageDeps
+): Promise<AdminUserSummary | null> {
+  const trimmed = rawUid.trim();
+  if (!trimmed || trimmed.length > 128 || /[\s/]/.test(trimmed)) {
+    return null;
+  }
+
+  const isDev = deps?.isDev ? deps.isDev() : isDevOrTestEnvironment();
+  const configured = deps?.isConfigured
+    ? deps.isConfigured()
+    : isFirebaseConfigured() && Boolean(db);
+
+  if (!configured) {
+    if (isDev) {
+      return MOCK_ADMIN_USERS.find((u) => u.uid === trimmed) ?? null;
     }
-    return { users: [], nextCursor: null, hasMore: false };
+    return null;
+  }
+
+  try {
+    if (deps?.readUserByUid) {
+      const rec = await deps.readUserByUid(trimmed);
+      return rec ? parseUserDocumentToAdminSummary(rec.id, rec.data) : null;
+    }
+    if (!db) return null;
+    const snap = await getDoc(doc(db, 'users', trimmed));
+    if (!snap.exists()) return null;
+    return parseUserDocumentToAdminSummary(
+      snap.id,
+      snap.data() as Record<string, unknown>
+    );
+  } catch (err) {
+    console.warn('[AdminService] Direct user UID lookup failed:', err);
+    return isDev ? (MOCK_ADMIN_USERS.find((u) => u.uid === trimmed) ?? null) : null;
   }
 }
 

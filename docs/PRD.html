@@ -1614,7 +1614,7 @@
               <tr>
                 <td><strong>2. オフライン &amp; PWA</strong><br><small>Offline-First</small></td>
                 <td>混雑した競馬場や地下鉄等のオフライン環境でも全機能が完全動作すること</td>
-                <td>Workbox Service Worker によりアプリシェル（HTML/JS/CSS・アイコン・マニフェスト）をプリキャッシュし、競走馬イラスト・背景JPEG・Webフォントは表示時に実行時キャッシュ（<code>CacheFirst</code>）することで初回転送量を大幅削減（<code>og-image.png</code> は対象外）。Apple Touch Icon、フルブリード maskable PWAアイコン（192/512px）、Android追加バナー＆iOS Safari手順案内モーダルを搭載。</td>
+                <td>Workbox Service Worker により最小限のアプリシェル（HTML/JS/CSS・マニフェスト）をプリキャッシュし、競走馬イラスト・背景JPEG・アイコン・Webフォントは要求時に実行時キャッシュ（<code>CacheFirst</code>）することで初回転送量を極小化（<code>og-image.png</code> は対象外）。Apple Touch Icon、フルブリード maskable PWAアイコン（192/512px）、Android追加バナー＆iOS Safari手順案内モーダルを搭載。</td>
               </tr>
               <tr>
                 <td><strong>3. モバイルUX</strong><br><small>Responsive UX</small></td>

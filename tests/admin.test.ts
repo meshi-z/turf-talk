@@ -11,6 +11,8 @@ import {
   normalizeAdminUsersPageSize,
   mergeAdminUserPages,
   fetchUsersPageForAdmin,
+  fetchDeletedUsersForAdmin,
+  fetchUserByUidForAdmin,
   fetchAllUsersForAdmin,
   restoreUserAccountByAdmin,
   fetchAllCloudPhrasesForAdmin,
@@ -326,6 +328,73 @@ describe('Admin service data fetch, pagination limit, restore, and cloud phrase 
       mergedWithOverlap.map((u) => u.uid),
       totalFakeDocs.map((d) => d.id)
     );
+  });
+
+  test('supports direct UID lookup and deleted-only query so accounts outside top 200 can be restored (Issue #164)', async () => {
+    let deletedOnlyRequested = false;
+    let lookedUpUid: string | null = null;
+
+    const deps = {
+      isConfigured: () => true,
+      isDev: () => false,
+      queryDocs: async ({
+        pageSize,
+        deletedOnly,
+      }: {
+        pageSize: number;
+        cursor: unknown | null;
+        deletedOnly?: boolean;
+      }) => {
+        deletedOnlyRequested = Boolean(deletedOnly);
+        assert.equal(pageSize, 200);
+        return [
+          {
+            id: 'old-deleted-uid-4999',
+            data: {
+              isAnonymous: false,
+              providerId: 'google.com',
+              isDeleted: true,
+              deletedAt: '2026-10-01 09:00',
+              currentHorseName: 'ナリタブライアン',
+            },
+          },
+        ];
+      },
+      readUserByUid: async (uid: string) => {
+        lookedUpUid = uid;
+        if (uid === 'exact-target-uid-4500') {
+          return {
+            id: uid,
+            data: {
+              isAnonymous: false,
+              providerId: 'twitter.com',
+              isDeleted: true,
+              deletedAt: '2026-09-15 18:00',
+              currentHorseName: 'シンボリルドルフ',
+            },
+          };
+        }
+        return null;
+      },
+    };
+
+    const deletedList = await fetchDeletedUsersForAdmin(undefined, deps);
+    assert.equal(deletedOnlyRequested, true);
+    assert.equal(deletedList.length, 1);
+    assert.equal(deletedList[0].uid, 'old-deleted-uid-4999');
+    assert.equal(deletedList[0].isDeleted, true);
+
+    const directHit = await fetchUserByUidForAdmin('  exact-target-uid-4500  ', deps);
+    assert.equal(lookedUpUid, 'exact-target-uid-4500');
+    assert.equal(directHit?.uid, 'exact-target-uid-4500');
+    assert.equal(directHit?.currentHorseName, 'シンボリルドルフ');
+
+    // 不正なパス区切り文字や空白を含む文字列では Firestore 読み取りを発行せず安全に null を返すこと
+    lookedUpUid = null;
+    assert.equal(await fetchUserByUidForAdmin('users/subpath', deps), null);
+    assert.equal(await fetchUserByUidForAdmin('has space', deps), null);
+    assert.equal(await fetchUserByUidForAdmin('   ', deps), null);
+    assert.equal(lookedUpUid, null);
   });
 
   test('restoreUserAccountByAdmin safely handles invocation', async () => {

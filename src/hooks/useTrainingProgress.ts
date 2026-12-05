@@ -136,12 +136,52 @@ export function useTrainingProgress(
   const activePhrasesRef = useRef<readonly { id: string }[] | undefined>(activePhrases);
   const onAccountDeletedRef = useRef<(() => void) | undefined>(onAccountDeleted);
   const userMetaRef = useRef<UserAuthMeta | undefined>(userMeta);
+  const persistProgressToCloud = (
+    targetUserId: string,
+    targetProgress: UserProgress,
+    serialized: string
+  ): Promise<void> => {
+    const isInitialCreate = !hasCloudDocumentRef.current;
+    if (isInitialCreate) {
+      if (initialCreatingUserIdRef.current === targetUserId) {
+        return Promise.resolve();
+      }
+      initialCreatingUserIdRef.current = targetUserId;
+    }
+    lastSyncedSerializedRef.current = serialized;
+    return saveUserProgressToFirestore(
+      targetUserId,
+      targetProgress,
+      userMetaRef.current,
+      buildSummaryOptions(activePhrasesRef.current)
+    )
+      .then((ok) => {
+        if (isInitialCreate && initialCreatingUserIdRef.current === targetUserId) {
+          initialCreatingUserIdRef.current = null;
+        }
+        if (ok) {
+          hasCloudDocumentRef.current = true;
+        } else if (lastSyncedSerializedRef.current === serialized) {
+          lastSyncedSerializedRef.current = null;
+        }
+      })
+      .catch((err) => {
+        if (isInitialCreate && initialCreatingUserIdRef.current === targetUserId) {
+          initialCreatingUserIdRef.current = null;
+        }
+        if (lastSyncedSerializedRef.current === serialized) {
+          lastSyncedSerializedRef.current = null;
+        }
+        console.warn('[useTrainingProgress] Cloud progress sync failed:', err);
+      });
+  };
+
   latestProgressRef.current = progress;
   activePhrasesRef.current = activePhrases;
   onAccountDeletedRef.current = onAccountDeleted;
   userMetaRef.current = userMeta;
 
-  // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus 時の再同期）
+  // Firestore クラウドデータ同期（onSnapshot リアルタイム購読 + visibilitychange / focus / online 時の再同期）
   useEffect(() => {
     if (!userId) {
       syncedUserIdRef.current = null;
@@ -234,37 +274,15 @@ export function useTrainingProgress(
         hasCloudDocumentRef.current = false;
         syncedUserIdRef.current = userId;
         const currentProgress = latestProgressRef.current;
-        const serializedCurrent = JSON.stringify(currentProgress);
-        lastSyncedSerializedRef.current = serializedCurrent;
 
-        // 未連携ゲストかつ初期未操作状態の場合はクラウド初期ドキュメント作成を控え、初回アクションまたは連携時に作成する
+        // 未連携ゲストかつ初期未操作状態の場合はクラウド初期ドキュメント作成を控え、
+        // 未保存データを同期済みと誤認しないよう lastSyncedSerializedRef は null のまま維持する
         if (shouldDeferInitialGuestCloudCreate(currentProgress, userMetaRef.current)) {
+          lastSyncedSerializedRef.current = null;
           return;
         }
 
-        if (initialCreatingUserIdRef.current === userId) {
-          return;
-        }
-        initialCreatingUserIdRef.current = userId;
-        saveUserProgressToFirestore(
-          userId,
-          currentProgress,
-          userMetaRef.current,
-          buildSummaryOptions(activePhrasesRef.current)
-        )
-          .then((ok) => {
-            if (ok) {
-              hasCloudDocumentRef.current = true;
-            } else if (initialCreatingUserIdRef.current === userId) {
-              initialCreatingUserIdRef.current = null;
-            }
-          })
-          .catch((err) => {
-            if (initialCreatingUserIdRef.current === userId) {
-              initialCreatingUserIdRef.current = null;
-            }
-            console.warn('[useTrainingProgress] Initial cloud document creation failed:', err);
-          });
+        void persistProgressToCloud(userId, currentProgress, JSON.stringify(currentProgress));
       }
     };
 
@@ -287,11 +305,39 @@ export function useTrainingProgress(
       syncController.handleWindowFocus();
     };
 
+    const handleOnline = () => {
+      const currentProgress = latestProgressRef.current;
+      const serialized = JSON.stringify(currentProgress);
+      const isDeferredUntouchedGuest = shouldDeferInitialGuestCloudCreate(
+        currentProgress,
+        userMetaRef.current
+      );
+      // オフライン中に完了した未送信の進捗変更がある場合は、古いクラウドデータの巻き戻しを防ぐため先に保存してから購読を再開する
+      if (
+        !shouldSkipCloudSave({
+          userId,
+          syncedUserId: syncedUserIdRef.current,
+          currentSerialized: serialized,
+          lastSyncedSerialized: lastSyncedSerializedRef.current,
+          isAccountDeleted: isAccountDeletedRef.current,
+          hasCloudDocument: hasCloudDocumentRef.current,
+          isDeferredUntouchedGuest,
+        })
+      ) {
+        void persistProgressToCloud(userId, currentProgress, serialized).finally(() => {
+          syncController.handleOnline();
+        });
+        return;
+      }
+      syncController.handleOnline();
+    };
+
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', handleWindowFocus);
+      window.addEventListener('online', handleOnline);
     }
 
     return () => {
@@ -302,6 +348,7 @@ export function useTrainingProgress(
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', handleWindowFocus);
+        window.removeEventListener('online', handleOnline);
       }
     };
   }, [userId]);
@@ -334,26 +381,7 @@ export function useTrainingProgress(
     ) {
       return;
     }
-    lastSyncedSerializedRef.current = serialized;
-    saveUserProgressToFirestore(
-      userId,
-      progress,
-      userMetaRef.current,
-      buildSummaryOptions(activePhrasesRef.current)
-    )
-      .then((ok) => {
-        if (ok) {
-          hasCloudDocumentRef.current = true;
-        } else if (lastSyncedSerializedRef.current === serialized) {
-          lastSyncedSerializedRef.current = null;
-        }
-      })
-      .catch((err) => {
-        if (lastSyncedSerializedRef.current === serialized) {
-          lastSyncedSerializedRef.current = null;
-        }
-        console.warn('[useTrainingProgress] Background cloud sync failed:', err);
-      });
+    void persistProgressToCloud(userId, progress, serialized);
   }, [progress, userId, ownerUserId]);
 
   const actualTodayStr = getLogicalDateString();
