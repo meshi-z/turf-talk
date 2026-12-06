@@ -13,6 +13,8 @@ import {
   MAX_WEEKLY_TRAINING_DAYS,
   getConditionFromDays,
   calculateRaceFeedback,
+  resolveEffectiveHorseStatus,
+  resolvePostTrainingHorseStatus,
 } from '../lib/conditionBonus';
 import {
   getLogicalDateString,
@@ -392,26 +394,12 @@ export function useTrainingProgress(
     debugDayOfWeek !== null
       ? getDateStringForDayOfWeek(currentMonday, debugDayOfWeek)
       : actualTodayStr;
+  const effectiveMonday = getLogicalWeekMonday(effectiveTodayString);
+  const isSameWeekProgress =
+    !progress.currentWeekMonday || progress.currentWeekMonday === effectiveMonday;
   const appMode: AppMode = getAppMode(effectiveDayOfWeek);
   const daysUntilWeekend: number = getDaysUntilWeekend(effectiveDayOfWeek);
   const isWeekendDay: boolean = isWeekend(effectiveDayOfWeek);
-
-  // 週間調教日数の実効値と、それに基づくコンディション・馬体重・ヒント数
-  // 手動で debugWeekdayDays が設定されている場合はそれを最優先。
-  // debugDayOfWeek のみが指定されている場合は、曜日に応じた調教消化日数を自動シミュレート。
-  const effectiveWeekdayDays =
-    debugWeekdayDays !== null
-      ? debugWeekdayDays
-      : debugDayOfWeek !== null
-        ? SIMULATED_WEEKDAY_DAYS_BY_DAY[debugDayOfWeek]
-        : progress.weekdayTrainingDays;
-  const conditionTier = getConditionFromDays(effectiveWeekdayDays);
-
-  const effectiveCarrots =
-    debugCarrotCount !== null ? debugCarrotCount : progress.carrotCount;
-
-  const effectiveCareerWeek: CareerWeek =
-    debugCareerWeek !== null ? debugCareerWeek : progress.careerHorse.currentWeek;
 
   const actualRaceCompleted = isWeeklyRaceCompletedForWeek(
     progress.lastRaceWeekMonday,
@@ -419,6 +407,27 @@ export function useTrainingProgress(
   );
   const effectiveRaceCompleted: boolean =
     debugRaceCompleted !== null ? debugRaceCompleted : actualRaceCompleted;
+
+  const effectiveHorseStatus = resolveEffectiveHorseStatus({
+    savedCondition: progress.condition,
+    savedWeight: progress.horseWeight,
+    weekdayTrainingDays: progress.weekdayTrainingDays,
+    isSameWeek: isSameWeekProgress,
+    hasCompletedWeeklyRace: effectiveRaceCompleted,
+    hasTrained: progress.careerHorse.hasTrained,
+    debugWeekdayDays,
+    debugDayOfWeek,
+    simulatedWeekdayDays:
+      debugDayOfWeek !== null ? SIMULATED_WEEKDAY_DAYS_BY_DAY[debugDayOfWeek] : undefined,
+  });
+  const effectiveWeekdayDays = effectiveHorseStatus.effectiveWeekdayDays;
+  const conditionTier = getConditionFromDays(effectiveWeekdayDays);
+
+  const effectiveCarrots =
+    debugCarrotCount !== null ? debugCarrotCount : progress.carrotCount;
+
+  const effectiveCareerWeek: CareerWeek =
+    debugCareerWeek !== null ? debugCareerWeek : progress.careerHorse.currentWeek;
 
   // 仮想日・当日における調教完了状態
   const isCompletedOnEffectiveDate = progress.lastTrainingDate === effectiveTodayString;
@@ -466,13 +475,22 @@ export function useTrainingProgress(
 
       const isSameWeek = !prev.currentWeekMonday || prev.currentWeekMonday === todayMonday;
       const baseWeeklyDays = isSameWeek ? prev.weekdayTrainingDays : 0;
+      const completedRaceThisWeek = isWeeklyRaceCompletedForWeek(prev.lastRaceWeekMonday, today);
+      const hasCurrentHorseRacedThisWeek =
+        completedRaceThisWeek && prev.careerHorse.raceHistory.length > 0;
 
       const nextWeekdayDays = isAlreadyCompletedToday
         ? baseWeeklyDays
         : Math.min(MAX_WEEKLY_TRAINING_DAYS, baseWeeklyDays + 1);
 
-      // 調教日数に応じたコンディションを算出
-      const tier = getConditionFromDays(nextWeekdayDays);
+      // 調教日数に応じたコンディション・馬体重を算出（現世代が同週末レース完走済みの場合は絞り込み体重・昇格調子を維持）
+      const nextStatus = resolvePostTrainingHorseStatus({
+        prevCondition: prev.condition,
+        prevWeight: prev.horseWeight,
+        nextWeekdayDays,
+        isSameWeek,
+        hasCompletedRaceThisWeek: hasCurrentHorseRacedThisWeek,
+      });
 
       const activeList = activePhrasesRef.current;
       const validMasterIds =
@@ -509,7 +527,7 @@ export function useTrainingProgress(
       const nextCareerHorse = updateCareerHorseAfterTraining(
         prev.careerHorse,
         correctPhraseIds,
-        tier.baseWeight
+        nextStatus.horseWeight
       );
 
       const nextPhrasePartners = recordNewPhrasePartners(
@@ -522,8 +540,8 @@ export function useTrainingProgress(
         ...prev,
         lastTrainingDate: today,
         streakDays: nextStreak,
-        condition: tier.condition,
-        horseWeight: tier.baseWeight,
+        condition: nextStatus.condition,
+        horseWeight: nextStatus.horseWeight,
         completedToday: true,
         learnedPhraseIds: nextLearnedIds,
         lapCount: nextLapCount,
@@ -533,7 +551,7 @@ export function useTrainingProgress(
         completedCoursesToday: nextCompletedCourses,
         weekdayTrainingDays: nextWeekdayDays,
         currentWeekMonday: todayMonday,
-        hasCompletedWeeklyRace: isWeeklyRaceCompletedForWeek(prev.lastRaceWeekMonday, today),
+        hasCompletedWeeklyRace: completedRaceThisWeek,
         careerHorse: nextCareerHorse,
         phrasePartners: nextPhrasePartners,
       };
@@ -553,7 +571,11 @@ export function useTrainingProgress(
     const todayMonday = getLogicalWeekMonday(today);
     const activeWeek: CareerWeek =
       debugCareerWeek !== null ? debugCareerWeek : progress.careerHorse.currentWeek;
-    const feedback = calculateRaceFeedback(score, progress.horseWeight, progress.condition);
+    const feedback = calculateRaceFeedback(
+      score,
+      effectiveHorseStatus.horseWeight,
+      effectiveHorseStatus.condition
+    );
     const carrotBonus = calculateCarrotsFromRemainingReserves(progress.carrotCount, remainingReserves);
     const placement = calculateRacePlacement(score, activeWeek);
 
@@ -580,6 +602,9 @@ export function useTrainingProgress(
       careerHorse: careerAdvance.nextHorse,
     }));
 
+    if (debugWeekdayDays !== null) {
+      setDebugWeekdayDays(null);
+    }
     if (debugCareerWeek !== null && careerAdvance.steppedUp) {
       setDebugCareerWeek(careerAdvance.nextWeek);
     }
@@ -711,16 +736,21 @@ export function useTrainingProgress(
         careerWeeks: prev.careerHorse.currentWeek,
       });
 
+      const nextHorseWithInitialWeight = {
+        ...nextHorse,
+        weight: 500,
+      };
+
       return {
         ...prev,
-        horseName: nextHorse.name,
+        horseName: nextHorseWithInitialWeight.name,
         horseWeight: 500,
         condition: 'heavy',
         weekdayTrainingDays: 0,
         currentWeekMonday: todayMonday,
         lastRaceWeekMonday: prev.lastRaceWeekMonday ?? null,
         hasCompletedWeeklyRace: prev.hasCompletedWeeklyRace ?? false,
-        careerHorse: nextHorse,
+        careerHorse: nextHorseWithInitialWeight,
         hallOfFame: [retiredRecord, ...existingHoF],
       };
     });
@@ -765,8 +795,8 @@ export function useTrainingProgress(
     progress: {
       ...progress,
       horseName: progress.careerHorse.name,
-      condition: conditionTier.condition,
-      horseWeight: conditionTier.baseWeight,
+      condition: effectiveHorseStatus.condition,
+      horseWeight: effectiveHorseStatus.horseWeight,
       weekdayTrainingDays: effectiveWeekdayDays,
       carrotCount: effectiveCarrots,
       hasCompletedWeeklyRace: effectiveRaceCompleted,
@@ -779,7 +809,7 @@ export function useTrainingProgress(
       careerHorse: {
         ...progress.careerHorse,
         currentWeek: effectiveCareerWeek,
-        weight: conditionTier.baseWeight,
+        weight: effectiveHorseStatus.horseWeight,
       },
     },
     conditionTier,
