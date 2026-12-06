@@ -152,6 +152,7 @@ test('resolveEffectiveHorseStatus: preserves post-race weight (-4kg) and conditi
   });
   assert.equal(postRaceHomeStatus.horseWeight, 480);
   assert.equal(postRaceHomeStatus.condition, 'peak');
+  assert.equal(postRaceHomeStatus.effectiveWeekdayDays, 3);
 
   // 4. デバッグメニューで調教日数を手動オーバーライド中のみシミュレーション値が優先され、解除すると実ステータスへ戻ること
   const debugOverridden = resolveEffectiveHorseStatus({
@@ -166,6 +167,7 @@ test('resolveEffectiveHorseStatus: preserves post-race weight (-4kg) and conditi
   });
   assert.equal(debugOverridden.horseWeight, 492);
   assert.equal(debugOverridden.condition, 'flat');
+  assert.equal(debugOverridden.effectiveWeekdayDays, 1);
 
   // 5. 曜日モード切替のみ（debugWeekdayDays === null）の場合は、出走済み・調教済みの実ステータスを上書きしないこと
   const daySwitchOnlyAfterRace = resolveEffectiveHorseStatus({
@@ -181,6 +183,7 @@ test('resolveEffectiveHorseStatus: preserves post-race weight (-4kg) and conditi
   });
   assert.equal(daySwitchOnlyAfterRace.horseWeight, 480);
   assert.equal(daySwitchOnlyAfterRace.condition, 'peak');
+  assert.equal(daySwitchOnlyAfterRace.effectiveWeekdayDays, 3);
 
   // 未調教・未出走のデモ初期状態での曜日切替のみシミュレーション値を返すこと
   const untouchedDayDemo = resolveEffectiveHorseStatus({
@@ -196,12 +199,13 @@ test('resolveEffectiveHorseStatus: preserves post-race weight (-4kg) and conditi
   });
   assert.equal(untouchedDayDemo.horseWeight, 484);
   assert.equal(untouchedDayDemo.condition, 'up');
+  assert.equal(untouchedDayDemo.effectiveWeekdayDays, 3);
 
-  // 6. 週替わり未反映時（!isSameWeek）および未調教初期状態は初期値（500kg / heavy）となること
+  // 6. 週替わり未反映時（!isSameWeek）は 0日・初期値（500kg / heavy）となること
   const weekRolloverStatus = resolveEffectiveHorseStatus({
     savedCondition: 'peak',
     savedWeight: 480,
-    weekdayTrainingDays: 0,
+    weekdayTrainingDays: 4,
     isSameWeek: false,
     hasCompletedWeeklyRace: false,
     hasTrained: true,
@@ -210,6 +214,22 @@ test('resolveEffectiveHorseStatus: preserves post-race weight (-4kg) and conditi
   });
   assert.equal(weekRolloverStatus.horseWeight, 500);
   assert.equal(weekRolloverStatus.condition, 'heavy');
+  assert.equal(weekRolloverStatus.effectiveWeekdayDays, 0);
+
+  // 7. 土日に世代交代した旧データ（hasCompletedWeeklyRace=true かつ未調教 hasTrained=false, weight=484）も 500kg / heavy となること
+  const legacyWeekendNewborn = resolveEffectiveHorseStatus({
+    savedCondition: 'heavy',
+    savedWeight: 484,
+    weekdayTrainingDays: 0,
+    isSameWeek: true,
+    hasCompletedWeeklyRace: true,
+    hasTrained: false,
+    debugWeekdayDays: null,
+    debugDayOfWeek: null,
+  });
+  assert.equal(legacyWeekendNewborn.horseWeight, 500);
+  assert.equal(legacyWeekendNewborn.condition, 'heavy');
+  assert.equal(legacyWeekendNewborn.effectiveWeekdayDays, 0);
 });
 
 test('resolvePostTrainingHorseStatus: does not revert post-race weight or condition when training later on the same weekend (Issue #165)', () => {
@@ -266,4 +286,6 @@ test('App.tsx and RaceResultScreen.tsx pass markRaceCompleted feedback without d
   );
   assert.match(hookSource, /condition:\s*effectiveHorseStatus\.condition/);
   assert.match(hookSource, /horseWeight:\s*effectiveHorseStatus\.horseWeight/);
+  assert.match(hookSource, /if\s*\(debugWeekdayDays\s*!==\s*null\)\s*\{\s*setDebugWeekdayDays\(null\);/);
+  assert.match(hookSource, /completedRaceThisWeek\s*&&\s*prev\.careerHorse\.raceHistory\.length\s*>\s*0/);
 });

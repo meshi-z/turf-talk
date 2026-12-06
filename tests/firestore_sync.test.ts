@@ -978,7 +978,6 @@ describe('Free-tier write deferral & duplicate read elimination (Issue #164)', (
 
 describe('Post-race horse weight & condition persistence across reload and week rollover (Issue #165)', () => {
   test('normalizeUserProgress preserves post-race weight (-4kg) and peak condition within the same week, and resets on Monday rollover', () => {
-    const saturday = '2026-12-05'; // 論理週月曜: 2026-11-30
     const postRaceSaved: Partial<UserProgress> = {
       lastTrainingDate: '2026-12-03',
       streakDays: 3,
@@ -1019,6 +1018,5 @@ describe('Post-race horse weight & condition persistence across reload and week 
     assert.strictEqual(nextWeekMondayReloaded.condition, 'heavy');
     assert.strictEqual(nextWeekMondayReloaded.hasCompletedWeeklyRace, false);
     assert.strictEqual(nextWeekMondayReloaded.currentWeekMonday, '2026-12-07');
-    assert.strictEqual(saturday, '2026-12-05');
   });
 });
